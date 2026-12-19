@@ -12,11 +12,11 @@ async function fixtures(page, authenticated = true) {
     if (path === "/api/auth/me" && !authenticated) return route.fulfill({ status: 401, json: { message: "Authentication required" } });
     const data = path === "/api/auth/me" ? user : path === "/api/settings" ? settings
       : path === "/api/dashboard" ? {
-        kpis: { revenue: { value: 1700, change: 12 }, profit: { value: 450, change: -3.5 }, orders: { value: 12, change: 8 }, margin: { value: 26.47, change: 2.1 } },
+        kpis: { revenue: { value: 1700, change: 12 }, profit: { value: 450, change: -3.5 }, orders: { value: 12, change: 8 }, margin: { value: 30, change: 2.1 } },
         trend: [{ date: "2026-10-31", totalRevenue: 700, netProfit: 150 }, { date: "2026-11-01", totalRevenue: 1000, netProfit: 300 }],
         orders: { byStatus: [{ status: "COMPLETED", count: 8 }, { status: "IN_TRANSIT", count: 3 }, { status: "CANCELLED", count: 1 }] },
         inventory: { totalProducts: 18, totalStock: 137, lowStockCount: 3, outOfStockCount: 1, missingCostCount: 2 },
-        finance: { statementCount: 5, reconciledCount: 4, unreconciledCount: 1, reconciledNetSettlement: 1500, fees: -180, refunds: -40, confirmedProfit: 450 },
+        finance: { statementCount: 5, reconciledCount: 4, unreconciledCount: 1, reconciledNetSettlement: 1500, reconciledCapitalCost: 1050, pendingNetSettlement: 200, pendingKnownCapitalCost: 120, unconfirmedNetLessKnownCapital: 80, unreconciledAmount: 20, fees: -180, refunds: -40, confirmedProfit: 450 },
         topProducts: [{ productId: "fixture-product", productName: "Test Helmet with an extended product name", sku: "HELMET-1", channel: "TikTok", units: 4, revenue: 1800, profit: null }],
         recentTransactions: [{ id: "fixture-order", reference: "587699894225176482", date: "2026-11-01T02:00:00Z", channel: "TikTok", amount: 450, status: "COMPLETED", path: "/tiktok/orders" }],
       }
@@ -52,6 +52,11 @@ for (const width of [1440, 1024, 768, 650, 375]) for (const theme of ["light", "
       const display = await page.evaluate(() => ({ overflow: document.documentElement.scrollWidth > innerWidth, background: getComputedStyle(document.body).backgroundColor, font: getComputedStyle(document.body).fontFamily }));
       expect(display.overflow, path).toBe(false); expect(display.font).toContain("Inter Variable");
       expect(display.background).toBe(theme === "dark" ? "rgb(12, 32, 31)" : "rgb(231, 243, 241)");
+      if (path === "/dashboard") {
+        await expect(page.getByText("Pending net settlement", { exact: true })).toBeVisible();
+        await expect(page.getByText("Unconfirmed net less recorded capital", { exact: true })).toBeVisible();
+        await expect(page.getByText("Transaction-level unreconciled amount", { exact: true })).toBeVisible();
+      }
       if (["/dashboard", "/tiktok/products", "/tiktok/settlements", "/settings"].includes(path)) await page.screenshot({ path: `test-results/${theme}-${width}-${path.split("/").at(-1)}.png`, fullPage: true });
       if (theme === "dark") {
         const bright = await page.evaluate(() => [...document.querySelectorAll('main *, aside *')].filter(element => {

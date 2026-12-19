@@ -28,7 +28,7 @@ export async function refreshShop() {
   const shops = (data.shops || []).filter(shop => shop.region === "PH");
   const selected = shops.find(shop => shop.id === existing?.shopId) || (shops.length === 1 ? shops[0] : null);
   if (!selected) throw failure("Expected one authorized Philippines shop. Verify shop authorization in Partner Center.", 409);
-  await TikTokShop.updateOne({ key: "singleton", status: "connected" }, { $set: { shopId: selected.id, shopName: selected.name, region: selected.region, shopCipher: selected.cipher, shopInfoSyncedAt: new Date() }, ...(existing?.shopId && existing.shopId !== selected.id ? { $unset: { orderCheckpoint: 1, productCheckpoint: 1, financeCheckpoint: 1, lastFullProductSyncAt: 1, lastFullFinanceSyncAt: 1, lastOrderSyncAt: 1, lastProductSyncAt: 1, lastSettlementSyncAt: 1 } } : {}) });
+  await TikTokShop.updateOne({ key: "singleton", status: "connected" }, { $set: { shopId: selected.id, shopName: selected.name, region: selected.region, shopCipher: selected.cipher, shopInfoSyncedAt: new Date() }, ...(existing?.shopId && existing.shopId !== selected.id ? { $unset: { orderCheckpoint: 1, productCheckpoint: 1, stockRefreshCursor: 1, financeCheckpoint: 1, lastFullProductSyncAt: 1, lastFullFinanceSyncAt: 1, lastOrderSyncAt: 1, lastProductSyncAt: 1, lastSettlementSyncAt: 1 } } : {}) });
   return { shopId: selected.id, shopName: selected.name, region: selected.region };
 }
 export async function syncProducts({ mode = "manual", forceFull = false } = {}) {
@@ -86,10 +86,34 @@ export async function syncProducts({ mode = "manual", forceFull = false } = {}) 
       }
       await syncBulkWrite(Mapping, archived);
     }
+    // Stock can change without a marketplace product update timestamp.
+    // Rotate through known active products, leaving catalog and accounting fields intact.
+    let stockRefreshCursor = shop.stockRefreshCursor || "";
+    if (!scanAll) {
+      const budget = Math.max(1, Math.min(100, Math.trunc(Number(process.env.TIKTOK_STOCK_REFRESH_PRODUCTS_PER_RUN) || 25)));
+      const activeIds = (await Mapping.distinct("tiktokProductId", { shopId, archivedAt: null })).sort();
+      const nextIds = [...activeIds.filter(id => id > stockRefreshCursor), ...activeIds.filter(id => id <= stockRefreshCursor)].slice(0, budget);
+      const refreshIds = nextIds.filter(id => !seenProducts.has(id));
+      const mappings = await Mapping.find({ shopId, tiktokProductId: { $in: refreshIds }, archivedAt: null }).select("tiktokProductId tiktokSkuId stock").lean();
+      const existingStock = new Map(mappings.map(row => [row.tiktokProductId + ":" + row.tiktokSkuId, row.stock]));
+      const operations = [];
+      await forEachBatch(refreshIds, 3, async id => {
+        const detail = await tiktokRequest(`/product/202309/products/${encodeURIComponent(id)}`, { query });
+        if (!Array.isArray(detail.skus) || !detail.skus.length) throw failure("TikTok returned incomplete inventory details.");
+        for (const row of productRows({ ...detail, id })) {
+          const key = id + ":" + row.tiktokSkuId;
+          if (row.stock == null || !existingStock.has(key) || existingStock.get(key) === row.stock) continue;
+          operations.push({ updateOne: { filter: { shopId, tiktokProductId: id, tiktokSkuId: row.tiktokSkuId, archivedAt: null, stock: { $ne: row.stock } }, update: { $set: { stock: row.stock, lastSyncedAt: new Date() } } } });
+        }
+      });
+      await syncBulkWrite(Mapping, operations);
+      stockRefreshCursor = nextIds.at(-1) || "";
+      await reportSync({ stage: "Refreshing marketplace stock", processed: nextIds.length, pages });
+    }
     const inventory = { updated: 0, unchanged: 0, skipped: 0, readOnly: true };
     const lastSyncedAt = end;
     Object.assign(log, { status: "completed", variantsFound: count, completedAt: new Date() }); await log.save();
-    const checkpointUpdate = await TikTokShop.updateOne({ key: "singleton", syncOwner: owner }, { $max: { lastProductSyncAt: new Date(), productCheckpoint: end, ...(scanAll ? { lastFullProductSyncAt: end } : {}) } });
+    const checkpointUpdate = await TikTokShop.updateOne({ key: "singleton", syncOwner: owner }, { $set: { stockRefreshCursor: scanAll ? "" : stockRefreshCursor }, $max: { lastProductSyncAt: new Date(), productCheckpoint: end, ...(scanAll ? { lastFullProductSyncAt: end } : {}) } });
     if (checkpointUpdate.matchedCount !== 1) throw failure("Synchronization lease was lost before saving its checkpoint. Retry safely.", 409);
     return { count, lastSyncedAt, inventory };
   } catch (error) {

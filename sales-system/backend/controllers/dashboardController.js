@@ -31,7 +31,10 @@ function settlementTotals(rows) {
   const confirmed = rows.filter(row => row.reconciliationStatus === "reconciled");
   const confirmedNet = confirmed.reduce((sum, row) => sum + BigInt(row.netSettlementMinor || 0), 0n);
   const profit = confirmed.reduce((sum, row) => sum + BigInt(row.calculatedProfitMinor || 0), 0n);
-  return { netSettlement: fromMinor(sum("netSettlementMinor")), confirmedProfit: fromMinor(profit), reconciledNetSettlement: fromMinor(confirmedNet), profitMargin: confirmedNet > 0n ? Number(profit * 10000n / confirmedNet) / 100 : null, fees: fromMinor(sum("totalFeesMinor")), refunds: fromMinor(sum("totalRefundsMinor")), unreconciledAmount: fromMinor(sum("unreconciledAmountMinor")), statementCount: rows.length, reconciledCount: rows.filter(row => row.reconciliationStatus === "reconciled").length, unreconciledCount: rows.filter(row => row.reconciliationStatus !== "reconciled").length };
+  const confirmedCapital = confirmed.reduce((total, row) => total + BigInt(row.totalCapitalCostMinor || 0), 0n);
+  const pendingNet = sum("netSettlementMinor") - confirmedNet;
+  const pendingCapital = sum("totalCapitalCostMinor") - confirmedCapital;
+  return { netSettlement: fromMinor(sum("netSettlementMinor")), confirmedProfit: fromMinor(profit), reconciledNetSettlement: fromMinor(confirmedNet), reconciledCapitalCost: fromMinor(confirmedCapital), pendingNetSettlement: fromMinor(pendingNet), pendingKnownCapitalCost: fromMinor(pendingCapital), unconfirmedNetLessKnownCapital: fromMinor(pendingNet - pendingCapital), profitMargin: confirmedNet > 0n ? Number(profit * 10000n / confirmedNet) / 100 : null, fees: fromMinor(sum("totalFeesMinor")), refunds: fromMinor(sum("totalRefundsMinor")), unreconciledAmount: fromMinor(sum("unreconciledAmountMinor")), statementCount: rows.length, reconciledCount: confirmed.length, unreconciledCount: rows.length - confirmed.length };
 }
 
 export const getDashboard = async (req, res, next) => {

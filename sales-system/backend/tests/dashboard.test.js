@@ -29,3 +29,18 @@ test("dashboard ignores stale pending profit and uses confirmed revenue for marg
   assert.equal(result.confirmedProfit, 60); assert.equal(result.netSettlement, 200);
   assert.equal(result.reconciledNetSettlement, 80); assert.equal(result.profitMargin, 75);
 });
+
+test("dashboard separates confirmed profit, pending settlement and known capital", () => {
+  const result = dashboardMath.settlementTotals([
+    { netSettlementMinor: "5372496", totalCapitalCostMinor: "4391650", calculatedProfitMinor: "980846", reconciliationStatus: "reconciled" },
+    { netSettlementMinor: "1020600", totalCapitalCostMinor: "788600", calculatedProfitMinor: "999999", unreconciledAmountMinor: "3817", reconciliationStatus: "awaiting_reconciliation" },
+  ]);
+  assert.equal(result.netSettlement, 63930.96);
+  assert.equal(result.confirmedProfit, 9808.46);
+  assert.equal(result.reconciledCapitalCost, 43916.50);
+  assert.equal(result.pendingNetSettlement, 10206);
+  assert.equal(result.pendingKnownCapitalCost, 7886);
+  assert.equal(result.unconfirmedNetLessKnownCapital, 2320);
+  assert.equal(result.unreconciledAmount, 38.17);
+  assert.equal(result.profitMargin, 18.25);
+});

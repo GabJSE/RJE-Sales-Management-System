@@ -75,6 +75,7 @@ The daemon receives project runtime environment variables in its deployment envi
 | `TIKTOK_FINANCE_OVERLAP_DAYS` | `2` |
 | `TIKTOK_FINANCE_CACHE_SECONDS` | `180` |
 | `TIKTOK_PRODUCT_FULL_REFRESH_HOURS` | `24` |
+| `TIKTOK_STOCK_REFRESH_PRODUCTS_PER_RUN` | `25` (local Phase 2 change, pending production approval) |
 | `TIKTOK_FINANCE_FULL_REFRESH_DAYS` | `7` |
 | `TIKTOK_FINANCE_MAX_RETRIES` | `10` |
 
@@ -125,6 +126,12 @@ Manual order, product and finance sync endpoints enqueue durable MongoDB jobs ra
 - Vercel CLI 69.5.1 recognized both services and the daemon. `vercel dev --local` could not start the builders because Windows denied symlink creation (`EPERM`), including after retrying outside the sandbox. The configured routes still require an end-to-end Vercel local or preview check. Development and Preview do not start the daemon automatically.
 - The existing local Atlas SRV configuration returned `ECONNREFUSED` during the read-only ping attempt. A separate SRV lookup reproduced the error (`querySrv`), so the connection could not reach authentication. No database changes were made. Connectivity from the target Vercel environment, exact database privileges, and index readiness remain unverified.
 - Docker is unavailable on the current workstation. The daemon image build and runtime verification remain pending. Live TikTok OAuth, signed webhook delivery, customer-service behavior, settlement/earnings synchronization and reconciliation also require an isolated authorized shop and database.
+
+## Phase 2 stock and financial transparency release gate
+
+The local Phase 2 build adds `TIKTOK_STOCK_REFRESH_PRODUCTS_PER_RUN` (default 25, valid bounded range 1–100) to the existing 15-minute product schedule. Product searches continue using source modification timestamps, and the worker independently rotates through active product IDs to read stock even when the source timestamp is unchanged. The cursor is shop-scoped, advances after a successful run and resets after a complete catalog refresh. A failed detail read or database batch leaves the checkpoint and cursor unchanged for a safe retry. Existing product capital, mapping and finance fields are preserved. At 176 product IDs, a standard sweep takes eight successful incremental jobs. Monitor provider request counts and queue delays before increasing the budget.
+
+After separate deployment approval, verify readiness and login, check the new dashboard amounts against the source settlement breakdown, and observe scheduled product jobs until the sampled quantity matches TikTok. Roll back to the last known-good release if authentication, financial calculation or synchronization regresses. The stock cursor is additive metadata and previous code can ignore it. Historical statement retirement requires a separate reviewed manifest, encrypted backup, transaction and approval. See [Phase 2 acceptance evidence](PRODUCTION-ACCEPTANCE-2026-12-19.md#phase-2-production-stabilization-19-december-2026).
 
 ## Prior deployment preparation validation results
 

@@ -92,6 +92,39 @@ test("incremental catalog preserves capital and untouched variants; full refresh
   await syncProducts(); assert.equal((await Mapping.findOne({ tiktokSkuId: "s1" })).capitalCostMinor, "1234"); assert.equal((await Mapping.findOne({ tiktokSkuId: "s2" })).archivedAt, null);
   full = true; await syncProducts({ forceFull: true }); assert.equal((await Mapping.findOne({ tiktokSkuId: "s1" })).capitalCostMinor, "1234"); assert.equal(await Mapping.countDocuments(), 2);
 });
+test("incremental stock rotation corrects inventory without changed product timestamps", async t => {
+  const now = new Date();
+  await Shop.updateOne({}, { productCheckpoint: now, lastFullProductSyncAt: now });
+  const previousBudget = process.env.TIKTOK_STOCK_REFRESH_PRODUCTS_PER_RUN;
+  process.env.TIKTOK_STOCK_REFRESH_PRODUCTS_PER_RUN = "1";
+  t.after(() => { if (previousBudget == null) delete process.env.TIKTOK_STOCK_REFRESH_PRODUCTS_PER_RUN; else process.env.TIKTOK_STOCK_REFRESH_PRODUCTS_PER_RUN = previousBudget; });
+  await Mapping.create([
+    { shopId: "shop", tiktokProductId: "p1", tiktokSkuId: "s1", stock: 10, capitalCostMinor: "1234", title: "Original" },
+    { shopId: "shop", tiktokProductId: "p2", tiktokSkuId: "s2", stock: 5 },
+  ]);
+  let inventory = [{ quantity: 9 }];
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.includes("authorization")) return reply({ shops: [{ id: "shop", region: "PH", cipher: "cipher" }] });
+    if (url.pathname.endsWith("search")) return reply({ products: [] });
+    if (url.pathname.endsWith("/p2")) return reply({ id: "p2", skus: [{ id: "s2", inventory: [{ quantity: 4 }] }] });
+    assert.ok(url.pathname.endsWith("/p1"));
+    return reply({ id: "p1", title: "Unexpected title", skus: [{ id: "s1", inventory }] });
+  });
+  await syncProducts();
+  let mapping = await Mapping.findOne({ tiktokProductId: "p1" });
+  assert.equal(mapping.stock, 9);
+  assert.equal(mapping.capitalCostMinor, "1234");
+  assert.equal(mapping.title, "Original");
+  assert.equal((await Shop.findOne()).stockRefreshCursor, "p1");
+  inventory = [];
+  await syncProducts();
+  assert.equal((await Mapping.findOne({ tiktokProductId: "p2" })).stock, 4);
+  assert.equal((await Shop.findOne()).stockRefreshCursor, "p2");
+  await syncProducts();
+  mapping = await Mapping.findOne({ tiktokProductId: "p1" });
+  assert.equal(mapping.stock, 9);
+  assert.equal((await Shop.findOne()).stockRefreshCursor, "p1");
+});
 function financeApi(t, { transactions = [], statements = [{ id: "st1", statement_time: Math.floor(Date.now() / 1000) - 60 }], onOrderFinance } = {}) {
   t.mock.method(globalThis, "fetch", async url => {
     assert.equal(url.origin, "https://example.test");
