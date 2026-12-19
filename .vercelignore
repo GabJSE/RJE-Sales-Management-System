@@ -10,3 +10,4 @@ sales-system/frontend/test-results
 sales-system/frontend/playwright-report
 sales-system/backend/tests
 sales-system/backend/scripts
+**/*.log

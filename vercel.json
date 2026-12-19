@@ -1,0 +1,128 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "fluid": true,
+  "services": {
+    "backend": {
+      "root": "sales-system/backend",
+      "framework": "express",
+      "entrypoint": "app.js",
+      "functions": {
+        "app.js": {
+          "maxDuration": 300
+        }
+      }
+    },
+    "frontend": {
+      "root": "sales-system/frontend",
+      "framework": "vite",
+      "rewrites": [
+        {
+          "source": "/dashboard",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/products",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/reports",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/users",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/backup",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/settings/:path*",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/tiktok/:path*",
+          "destination": "/index.html"
+        }
+      ]
+    }
+  },
+  "daemons": {
+    "sync-worker": {
+      "root": "sales-system/backend",
+      "entrypoint": "Dockerfile.worker",
+      "instances": {
+        "sin1": 1
+      }
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api",
+      "destination": {
+        "service": "backend"
+      }
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "backend"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=()"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'sha256-0kCAxjPHqzymPyvDNrbxXu05H9B/BkLA34eBSibc2sQ='; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; worker-src 'self'"
+        }
+      ]
+    },
+    {
+      "source": "/api/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    }
+  ]
+}

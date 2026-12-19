@@ -279,8 +279,7 @@ VITE_DEV_API_PROXY=http://localhost:5000
 VITE_PORT=5173
 ```
 
-For a deployed frontend, set `VITE_API_BASE_URL` to the HTTPS backend URL, such
-as `https://api.example.com`. Do not put MongoDB credentials, JWT secrets, or
+For Vercel Services, leave `VITE_API_BASE_URL` empty so browser API requests use the deployment domain. Other hosting arrangements can set it to an HTTPS backend URL. Do not put MongoDB credentials, JWT secrets, or
 other backend secrets in frontend variables.
 
 Backend variables are documented in `backend/.env.example`:
@@ -334,6 +333,10 @@ Database records include:
 Ensure that your MongoDB Atlas network access and database user permissions are configured correctly.
 
 ## Online deployment
+
+The Vercel configuration at the repository root defines `frontend` (Vite), `backend` (Express), and an internal `sync-worker` daemon in Singapore. Select the repository root as the Vercel project Root Directory. Both public services use the same domain with `/api` routed to Express. See [the Vercel deployment guide](docs/VERCEL-DEPLOYMENT.md) for environment variables, local `vercel dev --local` checks, worker setup, and release gates.
+
+For an alternative self-managed deployment:
 
 1. Create a MongoDB Atlas database user with only the permissions required by
    this application. Add the backend host's outbound IP address to Atlas

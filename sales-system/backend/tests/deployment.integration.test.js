@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
-import handler, { resolveRequestUrl } from "../../api/index.js";
+import app from "../app.js";
 import User from "../models/User.js";
 import Shop from "../models/TikTokShop.js";
 import { encryptToken } from "../config/tiktok.js";
@@ -25,7 +25,7 @@ before(async () => {
   await mongoose.connect(process.env.MONGODB_URI);
   admin = await User.create({ username: "admin", name: "Test Admin", email: "admin@example.test", role: "admin", password: await bcrypt.hash("test passphrase", 4) });
   await User.create({ username: "staff", name: "Test Staff", email: "staff@example.test", role: "staff", password: await bcrypt.hash("test passphrase", 4) });
-  server = await new Promise(resolve => { const listener = http.createServer(handler).listen(0, "127.0.0.1", () => resolve(listener)); });
+  server = await new Promise(resolve => { const listener = http.createServer(app).listen(0, "127.0.0.1", () => resolve(listener)); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); await mongoose.disconnect(); await mongo?.stop(); });
@@ -34,11 +34,8 @@ function request(path, { method = "GET", cookie, requestOrigin, body } = {}) {
   return fetch(base + path, { method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(requestOrigin ? { Origin: requestOrigin } : {}), ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 }
 
-test("function routing preserves query strings and serves health and database readiness", async () => {
-  assert.equal(resolveRequestUrl("/api/index?__rje_path=tiktok/finance/earnings&from=2026-12-01"), "/api/tiktok/finance/earnings?from=2026-12-01");
-  assert.equal(resolveRequestUrl("/api/tiktok/orders?page=2&__rje_path=tiktok/orders"), "/api/tiktok/orders?page=2");
-  assert.equal(resolveRequestUrl("/api/index?__rje_path=../dashboard"), null);
-  assert.equal((await request("/api/index?__rje_path=health")).status, 200);
+test("service routing preserves API paths and validates query strings", async () => {
+  assert.equal((await request("/api/health")).status, 200);
   assert.equal((await request("/api/ready")).status, 200);
   const protectedResponse = await request("/api/tiktok/finance/earnings");
   assert.equal(protectedResponse.status, 401);
@@ -83,7 +80,7 @@ test("staff cannot enqueue finance synchronization and the raw webhook body is v
   assert.equal((await request("/api/tiktok/finance/sync", { method: "POST", cookie, requestOrigin: origin, body: {} })).status, 403);
   const payload = '{ "tts_notification_id": "fixture-webhook", "type": 999, "shop_id": "test-shop", "data": {} }';
   const signature = crypto.createHmac("sha256", process.env.TIKTOK_APP_SECRET).update(process.env.TIKTOK_APP_KEY).update(payload).digest("hex");
-  const send = authorization => fetch(base + "/api/index?__rje_path=tiktok/webhooks", { method: "POST", headers: { "Content-Type": "application/json", authorization }, body: payload });
+  const send = authorization => fetch(base + "/api/tiktok/webhooks", { method: "POST", headers: { "Content-Type": "application/json", authorization }, body: payload });
   assert.equal((await send("0".repeat(64))).status, 401);
   assert.equal((await send(signature)).status, 200);
 });
