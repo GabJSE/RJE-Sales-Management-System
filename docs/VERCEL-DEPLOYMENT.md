@@ -1,6 +1,6 @@
 ﻿# RJE SHOP SYSTEM — Vercel deployment and readiness audit
 
-Status: **Production deployed; authentication, database readiness and cloud synchronization verified. Approved targeted financial repair committed; recurrence deployment and subsequent sync verification pending.** Prepared 2026-12-19 (Asia/Taipei). See [production acceptance report](PRODUCTION-ACCEPTANCE-2026-12-19.md) for live evidence, discrepancies, usage and remaining gates.
+Status: **Production deployed; authentication, database readiness, targeted financial repair and subsequent recurrence-prevention sync verified.** Prepared 2026-12-19 (Asia/Taipei). See [production acceptance report](PRODUCTION-ACCEPTANCE-2026-12-19.md) for live evidence, discrepancies, usage and remaining historical reconciliation gates.
 
 ## Architecture and deployment model
 
@@ -108,6 +108,7 @@ Manual order, product and finance sync endpoints enqueue durable MongoDB jobs ra
 ## Readiness and remaining release gates
 
 - Production acceptance testing on 2026-12-19 verified the Singapore Daemon completed a scheduled finance, order and product job with no local Node server/worker running. Seven-day TikTok source comparisons matched 318 orders, 176 active product identities, seven source statements and ten earnings/withdrawal entries. At 12:09 UTC the approved targeted repair removed ₱14,851.95 from active net settlement and ₱2,863.95 from confirmed profit while preserving the two retired statements and 30 inactive transaction records. The seven-day authoritative net now matches ₱63,930.96. Additional historical candidates and one sampled stock difference remain review items. See [full acceptance evidence](PRODUCTION-ACCEPTANCE-2026-12-19.md) and [repair and rollback procedure](FINANCIAL-RECONCILIATION-DRY-RUN-2026-12-19.md).
+- Commit `4240bd0` was deployed as `dpl_DPGvFEgoftDMmRVfndTFqx3jqw4r`. The replacement Daemon completed its subsequent incremental finance job at 12:25 UTC with 435 statements, zero additional supersessions, and no full-history checkpoint advance. Independent post-sync verification confirmed both retired identities and all 30 historical transaction amounts stayed intact, the two earnings links stayed valid, 22 product aggregates excluded the retired rows, duplicate and arithmetic checks were zero, and the source/Atlas seven-day net remained ₱63,930.96. Historical data outside the approved repair scope requires separate review.
 - The Hobby Daemon currently requests 2 GiB, which would reach its documented 420 GB-hour monthly quota after 8.75 days of uninterrupted uptime starting from zero usage. Review commercial plan requirements and the estimated production cost in the acceptance report before relying on uninterrupted monthly operation. The instance's actual CPU/RAM usage metrics were unavailable.
 
 - The repository previously tracked secrets in history. Current tracked `.env` files consist of example files only; real runtime files are ignored. Historical credential rotation and containment must be verified by the owner. The existing audit remains an open record.

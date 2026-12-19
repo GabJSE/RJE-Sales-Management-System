@@ -3,7 +3,7 @@
 **Date:** 19 December 2026 (Asia/Manila, UTC+08:00)
 **Production:** https://rje-sales-management-system.vercel.app
 **Deployment:** `dpl_EbWjJcNvpMQugf7AkNEJ1itVdVAk`, commit `092e3f3`
-**Acceptance:** The targeted stale-statement correction has committed and matched the authoritative seven-day statement net. Final acceptance remains conditional on recurrence deployment, subsequent cloud sync verification, other historical statement review, and unresolved capital reconciliation.
+**Acceptance:** The approved targeted correction and deployed recurrence fix passed a subsequent scheduled cloud finance sync and independent seven-day TikTok/Atlas verification. Broader all-history financial acceptance remains conditional on separate review of additional historical candidates and unresolved capital reconciliation.
 
 ## 1. Scope and method
 
@@ -11,7 +11,7 @@ The audit used the deployed Vercel project, read-only Atlas queries using the ex
 
 The independent TikTok comparison covers the seven completed Philippine business days from 12 December through 18 December inclusive (11 December 16:00 UTC to 18 December 16:00 UTC, exclusive end). Catalog listing was complete, with variant detail sampled on three products. Statement transaction detail was sampled and investigated where differences were found. The stored-data audit covered the entire existing collection for the connected shop, including historical records. Each monetary comparison used integer centavos. The audit observed a live system while its scheduled finance job was processing; timestamps and counts may advance.
 
-## 2. Acceptance summary
+## 2. Initial acceptance summary (before targeted correction)
 
 | Area | Result | Evidence / remaining condition |
 | --- | --- | --- |
@@ -152,3 +152,28 @@ The latest targeted stock read confirmed SKU suffix `349579` is 9 at TikTok and 
 At 12:09 UTC, after the routine finance synchronization finished and no conflicting job remained active, all 34 exact approved record documents were revalidated against the authenticated encrypted dry-run backup and live signed TikTok responses. A new encrypted prewrite backup was verified, then a single majority-write Atlas transaction retired two approved statements, marked 30 approved historical finance rows inactive, and reconciled two affected earnings. The transaction verified the exact ₱14,851.95 net, ₱11,988.00 capital and ₱2,863.95 confirmed-profit correction, along with all 22 approved product metric deltas, before commit. No unrelated financial records or product/inventory data were modified by the repair. Actual seven-day totals now match TikTok net settlement: ₱63,930.96, recorded capital ₱51,802.50, confirmed profit ₱9,808.46, and confirmed margin 18.25%. The ₱2,320.00 difference from net less all recorded capital belongs to unconfirmed net ₱10,206.00 minus known capital ₱7,886.00; it is excluded from confirmed profit. The margin denominator is reconciled net settlement ₱53,724.96. Full before/after totals, backup and rollback procedure are in the [reconciliation report](FINANCIAL-RECONCILIATION-DRY-RUN-2026-12-19.md).
 
 The pre-deployment audit also found 149 additional omitted historical candidates due to the widened earnings lookback; 12 sampled candidates were explicitly empty and zero-value. These were outside the current incremental correction window, and none were modified. The tested recurrence fix now confines automatic retirement to the normal checkpoint-overlap window or an explicit non-full date range. Source listing may still be widened for earnings reconciliation, but historical corrections outside the requested range require separate review. The full backend suite passed all 230 tests, including the added historical-scope safeguard; six frontend unit tests and the production Vite build passed. No full historical synchronization was initiated.
+
+## 10. Production recurrence deployment and post-sync acceptance
+
+The owner-approved recurrence fix was pushed as commit `4240bd0` and deployed successfully as `dpl_DPGvFEgoftDMmRVfndTFqx3jqw4r`. The replacement Singapore Daemon instance started at 12:11:42 UTC, reported one desired/ready/alive instance and 2,048 MiB requested memory, and remained on the same deployment after processing the next scheduled queue. No local Node server/worker was running. Live `/api/health` and `/api/ready` returned 200; unauthenticated `/api/auth/me` returned 401 with the exact allowed production origin. Vercel instance CPU/RAM usage metrics continued to report unavailable; the runtime error query during the subsequent run reported only existing Mongoose `new` option deprecation warnings.
+
+| Post-deployment scheduled job | Completed UTC | Duration | Evidence |
+| --- | --- | ---: | --- |
+| Orders | 12:12:10 | 5.137 s | 167 processed, `forceFull=false` |
+| Products | 12:12:19 | 0.613 s | 0 changed variants, `forceFull=false` |
+| Finance | 12:25:20 | 765.587 s | 435 statements, 3,641 transactions, 3,655 API requests, 436 database batches, 3,220 database records, 106 reconciled statements, 0 additional supersessions and 0 unverified missing statements |
+| Subsequent orders | 12:25:26 | 4.984 s | Completed after the finance job |
+
+The finance run operated in incremental mode with range 17 December 11:56:07 UTC to 19 December 12:12:35 UTC. The previous full finance checkpoint remained unchanged at 19 December 00:29:34 UTC. No manual or full historical job was initiated. The two retired statements and their 30 inactive transaction flags remained stable at every monitored interval. Valid replacement earnings temporarily entered the existing awaiting-cost state during normal source import and returned to reconciled with the same replacement links after the final reconciliation step.
+
+Independent post-sync verification passed:
+
+- Both prewrite backup recoverability and exact historical statement amounts were verified. Both superseded statements remained inactive with one preserved supersession-history entry each, and the 30 original transactions were still stored and inactive with unchanged original financial fields. Across the database, only the two approved statements were inactive. Both earnings remained correctly reconciled to the legitimate replacement IDs.
+- Duplicate identity groups were zero across product mappings, orders, statements, finance transactions, and earnings. Internal arithmetic errors were zero for active statement counts/net/capital, confirmed profit and margin, missing-cost profit suppression, transaction profit and orphan current transactions.
+- All 22 affected product aggregate results were identical when explicitly excluding the obsolete statement IDs again, confirming that the revised active-record calculations already excluded them.
+- Complete signed source discovery again returned seven relevant TikTok statements totaling ₱63,930.96. Each matched the stored current settlement amount. Both obsolete detail responses remained explicitly empty/zero.
+- The active seven-day window was unchanged after the subsequent finance sync: 10 active statements (including three out-of-scope zero-value rows), net ₱63,930.96, recorded capital ₱51,802.50, confirmed profit ₱9,808.46 and confirmed margin 18.25%. The denominator is reconciled net ₱53,724.96, and reconciled capital is ₱43,916.50. The remaining ₱2,320 difference is unconfirmed statement net ₱10,206.00 less known capital ₱7,886.00. That residual remains excluded from confirmed profit.
+
+**Targeted correction and recurrence prevention: PASS.** No additional statement was automatically retired during the deployment verification. The 149 other historical candidates warrant separate owner review and a new dry-run approval, rather than an unrequested history-wide repair. The sampled stock discrepancy, natural cloud token refresh (access expiry 15:39 UTC), missing capital and hosting-plan continuity remain follow-up items. No forced refresh or unrelated write was performed.
+
+Application rollback, if separately authorized, can use Vercel's previous deployment `dpl_EbWjJcNvpMQugf7AkNEJ1itVdVAk` (commit `092e3f3`). Retain corrected data during that application rollback; the old application sums zeroed statement values and inactive transaction rows remain excluded, although recurrence prevention would be unavailable. The exact transactional data rollback procedure and verified prewrite backup are in the [reconciliation report](FINANCIAL-RECONCILIATION-DRY-RUN-2026-12-19.md). No rollback was needed.
