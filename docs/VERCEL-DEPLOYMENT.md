@@ -1,6 +1,6 @@
 ﻿# RJE SHOP SYSTEM — Vercel deployment and readiness audit
 
-Status: **Production deployment on hold pending owner approval and preview verification.** Prepared 2026-12-19 (Asia/Taipei). No deployment, production database migration, TikTok reauthorization, webhook registration or production job execution is part of this preparation.
+Status: **Production deployed; authentication configuration and runtime verification in progress.** Prepared 2026-12-19 (Asia/Taipei). Production domain verified in Vercel project settings. Database readiness and live synchronization remain release checks.
 
 ## Architecture and deployment model
 
@@ -19,7 +19,7 @@ Local development remains `npm run dev` in both original directories. The local 
 
 Set the Vercel project **Root Directory** to the repository root (`.`). Select Node.js 22.x, enable Fluid Compute, and choose a function region near Atlas. The root `vercel.json` defines independently built Express and Vite services and a Node 22 daemon using `sales-system/backend/Dockerfile.worker`. The service roots contain their own lockfiles. The Express entrypoint is `app.js` and the function duration is 300 seconds. Security headers and SPA deep links are preserved. The root `.vercelignore` and worker `.dockerignore` exclude local dependencies, real environment files, logs, tests and generated output. Vercel Services and Daemons are beta features.
 
-Use the same HTTPS domain for frontend and API (for example `https://sales.example.com`). The example domain is a placeholder, replace it with the approved actual Vercel domain. Set the following values in Vercel Project Settings → Environment Variables. Scope production and preview values separately. Never put server values in `VITE_*` variables or commit runtime `.env` files.
+Use the verified production domain `https://rje-sales-management-system.vercel.app` for frontend and API. Set the following values in Vercel Project Settings → Environment Variables. Scope production and preview values separately. Never put server values in `VITE_*` variables or commit runtime `.env` files.
 
 | Variable | Production configuration |
 | --- | --- |
@@ -27,23 +27,33 @@ Use the same HTTPS domain for frontend and API (for example `https://sales.examp
 | `MONGODB_URI` | Existing Atlas SRV connection string with a dedicated database-scoped user. Preview uses a separate test database/user. |
 | `JWT_SECRET` | Strong random secret, at least 32 characters. Rotate formerly committed credentials before release. |
 | `JWT_EXPIRES_IN` | `1h` recommended; use an explicit duration with units. |
-| `APP_ORIGIN` | `https://sales.example.com` (exact origin without trailing slash; use preview origin in Preview). |
-| `CORS_ORIGINS` | Comma-separated exact HTTPS origins, normally the same origin as `APP_ORIGIN`. Vercel-generated preview origins are recognized individually. |
+| `APP_ORIGIN` | `https://rje-sales-management-system.vercel.app` (exact origin without trailing slash; use preview origin in Preview). |
+| `CORS_ORIGINS` | `https://rje-sales-management-system.vercel.app` (comma-separated exact HTTPS origins if more aliases are approved). |
 | `TIKTOK_APP_KEY` | Partner Center app key, server only. |
 | `TIKTOK_SERVICE_ID` | Existing authorized service ID. |
 | `TIKTOK_APP_SECRET` | Matching app secret, server only. |
 | `TIKTOK_TOKEN_ENCRYPTION_KEY` | Existing 32-byte AES key, hex or base64; preserve it for the existing encrypted token records. |
-| `TIKTOK_REDIRECT_URI` | `https://sales.example.com/api/tiktok/callback` |
-| `TIKTOK_FRONTEND_REDIRECT_URI` | `https://sales.example.com/settings/tiktok` |
+| `TIKTOK_REDIRECT_URI` | `https://rje-sales-management-system.vercel.app/api/tiktok/callback` |
+| `TIKTOK_FRONTEND_REDIRECT_URI` | `https://rje-sales-management-system.vercel.app/settings/tiktok` |
 | `TIKTOK_AUTHORIZATION_URL` | `https://services.tiktokshop.com/open/authorize` |
 | `TIKTOK_TOKEN_BASE_URL` | `https://auth.tiktok-shops.com` |
 | `TIKTOK_API_BASE_URL` | `https://open-api.tiktokglobalshop.com` |
-| `TIKTOK_WEBHOOK_URL` | `https://sales.example.com/api/tiktok/webhooks` |
-| `TIKTOK_CS_WEBHOOK_BASE_URL` | `https://sales.example.com/api/tiktok/customer-service/webhooks` |
+| `TIKTOK_WEBHOOK_URL` | `https://rje-sales-management-system.vercel.app/api/tiktok/webhooks` |
+| `TIKTOK_CS_WEBHOOK_BASE_URL` | `https://rje-sales-management-system.vercel.app/api/tiktok/customer-service/webhooks` |
 | `TIKTOK_AUTO_REGISTER_WEBHOOKS` | `false` during preview/cutover; register explicitly after approval. |
 | `VITE_API_BASE_URL` | Leave empty for same-origin API routing. Local development supports an override. |
 
-`VERCEL_URL`, `VERCEL_BRANCH_URL`, `VERCEL_ENV` are supplied by Vercel when system variables are enabled. For local Vite only `VITE_DEV_API_PROXY=http://localhost:5000`, `VITE_PORT=5173`. Backend local values are `PORT=5000`, `HOST=0.0.0.0`, local allowed origins and the valid development OAuth callback. Set `HOST=127.0.0.1` if local access is sufficient. Keep the example files as placeholders.
+`VERCEL_URL`, `VERCEL_BRANCH_URL`, `VERCEL_PROJECT_PRODUCTION_URL` and `VERCEL_ENV` are supplied by Vercel when system variables are enabled. For local Vite only `VITE_DEV_API_PROXY=http://localhost:5000`, `VITE_PORT=5173`. Backend local values are `PORT=5000`, `HOST=0.0.0.0`, local allowed origins and the valid development OAuth callback. Set `HOST=127.0.0.1` if local access is sufficient. Keep the example files as placeholders.
+
+### Production login and origin verification
+
+The Express CORS callback in `backend/app.js` returns HTTP 403 with the message `Origin is not allowed by the server.` when the incoming `Origin` is absent from `allowedOrigins()` in `backend/config/runtime.js`. The later CSRF guard in `backend/middleware/session.js` requires an exact trusted origin on login and cookie-authenticated mutations, and returns `Request origin is not allowed.` on rejection. Configure the plural variable `CORS_ORIGINS`; `CORS_ORIGIN` is unused. Production `APP_ORIGIN` and `CORS_ORIGINS` were set to the verified domain in Vercel project settings. Existing or in-progress deployments retain their original environment snapshots; create an approved production redeployment after saving environment changes. Ensure `MONGODB_URI` and `JWT_SECRET` are configured securely for Production as well.
+
+Enable Vercel's system environment variables. The generated deployment hostname in `VERCEL_URL` and the stable production alias in `VERCEL_PROJECT_PRODUCTION_URL` can differ. The application trusts the stable alias automatically only when `VERCEL_ENV=production`; Preview trusts its own generated deployment and branch origins. Additional approved domains require explicit configuration. [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
+
+Verify after redeployment with the stable HTTPS URL. `/api/health` and `/api/ready` should return 200; `/api/auth/me` should return 401 before login. In browser DevTools, the login request should target `https://rje-sales-management-system.vercel.app/api/auth/login` and carry the same `Origin`. A successful login responds with the host-only `__Host-rje_session` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`) and a user object. `/api/auth/me` should return 200 with that cookie; logging out should clear and revoke it. A foreign origin and a missing origin on login or cookie-authenticated writes must receive 403. Keep `VITE_API_BASE_URL` unset or empty on Vercel so browser requests address `/api` on the page's domain. Local Vite requests continue to use the development proxy and bearer sessions.
+
+Authentication incident verification (2026-12-19): the public HTML and JavaScript were reachable and the deployed bundle used an empty API base, relative authentication paths and `credentials: "include"`. Requests with the production origin returned 403 at the Express CORS layer, including login preflight. Without an `Origin` header, `/api/health` returned 200 and `/api/ready` returned 503. The Production environment listing initially lacked both origin variables and the database/JWT variables. With owner authorization, both exact origins, the existing Atlas URI, a newly generated production JWT secret, the existing TikTok credentials and encryption key, and the callback/webhook configuration were saved and verified in Vercel project settings. The six sensitive values are stored as Production Secrets, and automatic webhook registration is disabled. A new authorized deployment, database readiness, and a live authenticated browser session are still required. Historical credential rotation remains an open audit item. The full isolated backend regression suite passed all 225 tests, including production alias acceptance, Preview exclusion of the production alias, rejection of unrelated/lookalike origins, case/trailing-slash login CSRF checks, secure host-only cookie issuance, session revocation, and localhost bearer login.
 
 For the combined local Vercel server, install both service dependencies and provide isolated development variables in the invoking shell or the ignored root `.env.local` file. Use `NODE_ENV=development`, `APP_ORIGIN=http://localhost:3000`, `CORS_ORIGINS=http://localhost:3000`, a disposable `MONGODB_URI`, a test `JWT_SECRET`, and `TIKTOK_AUTO_REGISTER_WEBHOOKS=false`. Leave `VITE_API_BASE_URL` empty. Run `vercel dev --local` from the repository root, then check `/api/health`, `/api/ready`, and `/dashboard` on port 3000. The normal two-process local development commands continue to support the Vite development proxy on port 5173.
 

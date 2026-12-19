@@ -11,6 +11,7 @@ import User from "../models/User.js";
 import Shop from "../models/TikTokShop.js";
 import { encryptToken } from "../config/tiktok.js";
 import { refreshAccessToken } from "../services/tiktokOAuthService.js";
+import { allowedOrigins } from "../config/runtime.js";
 
 let mongo, server, base, admin;
 const origin = "https://preview.example.test";
@@ -48,20 +49,61 @@ test("service routing preserves API paths and validates query strings", async ()
 test("production login creates an HTTP-only secure cookie and enforces origin and revocation", async () => {
   const body = { username: "admin", password: "test passphrase" };
   assert.equal((await request("/api/auth/login", { method: "POST", body })).status, 403);
+  assert.equal((await request("/API/AUTH/LOGIN/", { method: "POST", body })).status, 403);
+  const denied = await request("/api/auth/login", { method: "POST", requestOrigin: "https://other.example.test", body });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).message, "Origin is not allowed by the server.");
   const logged = await request("/api/auth/login", { method: "POST", requestOrigin: origin, body });
   assert.equal(logged.status, 200);
+  assert.equal(logged.headers.get("access-control-allow-origin"), origin);
+  assert.equal(logged.headers.get("access-control-allow-credentials"), "true");
   const session = logged.headers.get("set-cookie");
   assert.match(session, /^__Host-rje_session=/);
   for (const flag of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) assert.ok(session.includes(flag));
+  assert.doesNotMatch(session, /;\s*Domain=/i);
   assert.equal((await logged.json()).token, undefined);
   const cookie = session.split(";")[0];
   assert.equal((await request("/api/auth/me", { cookie })).status, 200);
   assert.equal((await request("/api/tiktok/finance/earnings", { cookie })).status, 200);
+  assert.equal((await request("/api/auth/logout", { cookie, method: "POST" })).status, 403);
   assert.equal((await request("/api/auth/logout", { cookie, method: "POST", requestOrigin: "https://other.example.test" })).status, 403);
   const logout = await request("/api/auth/logout", { cookie, method: "POST", requestOrigin: origin });
   assert.equal(logout.status, 200);
   assert.match(logout.headers.get("set-cookie"), /__Host-rje_session=;/);
   assert.equal((await request("/api/auth/me", { cookie })).status, 401);
+});
+
+test("Vercel production alias is trusted only in production, while local and preview origins remain scoped", async t => {
+  const names = ["NODE_ENV", "APP_ORIGIN", "CORS_ORIGINS", "VERCEL_URL", "VERCEL_ENV", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"];
+  const original = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  t.after(() => { for (const name of names) { if (original[name] === undefined) delete process.env[name]; else process.env[name] = original[name]; } });
+  delete process.env.APP_ORIGIN;
+  delete process.env.CORS_ORIGINS;
+  const production = "https://production.example.test";
+  const generated = "https://deployment.example.test";
+  const branch = "https://branch.example.test";
+  Object.assign(process.env, {
+    VERCEL_ENV: "production", VERCEL_URL: "deployment.example.test",
+    VERCEL_PROJECT_PRODUCTION_URL: "production.example.test", VERCEL_BRANCH_URL: "branch.example.test",
+  });
+  assert.deepEqual(allowedOrigins(), [generated, production]);
+  const body = { username: "admin", password: "test passphrase" };
+  const logged = await request("/api/auth/login", { method: "POST", requestOrigin: production, body });
+  assert.equal(logged.status, 200);
+  assert.equal(logged.headers.get("access-control-allow-origin"), production);
+  assert.match(logged.headers.get("set-cookie"), /^__Host-rje_session=/);
+  const lookalike = await request("/api/auth/login", { method: "POST", requestOrigin: `${production}.other.test`, body });
+  assert.equal(lookalike.status, 403);
+  process.env.VERCEL_ENV = "preview";
+  assert.deepEqual(allowedOrigins(), [generated, branch]);
+  assert.equal((await request("/api/auth/login", { method: "POST", requestOrigin: production, body })).status, 403);
+  process.env.NODE_ENV = "development";
+  for (const name of ["VERCEL_ENV", "VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"]) delete process.env[name];
+  assert.deepEqual(allowedOrigins(), ["http://localhost:5173", "http://127.0.0.1:5173"]);
+  const local = await request("/api/auth/login", { method: "POST", requestOrigin: "http://localhost:5173", body });
+  assert.equal(local.status, 200);
+  assert.equal(local.headers.get("set-cookie"), null);
+  assert.equal(typeof (await local.json()).token, "string");
 });
 
 test("refresh observes the replacement token written by another function instance", async t => {
