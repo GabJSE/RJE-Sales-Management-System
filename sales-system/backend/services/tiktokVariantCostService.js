@@ -69,10 +69,10 @@ export async function backfillMissingOrderCosts({ shopId, userId, reason = "Appl
 }
 
 async function markOrderFinanceDirty(shopId, orderIds) {
-  const statementIds = await FinanceTransaction.distinct("statementId", { shopId, tiktokOrderId: { $in: orderIds } });
-  await FinanceTransaction.updateMany({ shopId, tiktokOrderId: { $in: orderIds } }, { $set: { reconciliationStatus: "awaiting_cost", capitalCostKnown: false }, $unset: { capitalCostMinor: 1, profitMinor: 1 } });
-  await Settlement.updateMany({ shopId, statementId: { $in: statementIds } }, { $set: { reconciliationStatus: "awaiting_reconciliation" }, $unset: { calculatedProfitMinor: 1, profitMarginBasisPoints: 1 } });
-  const settlements = await Settlement.find({ shopId, statementId: { $in: statementIds } }).select("_id").lean();
+  const statementIds = await FinanceTransaction.distinct("statementId", { shopId, tiktokOrderId: { $in: orderIds }, isCurrent: { $ne: false } });
+  await FinanceTransaction.updateMany({ shopId, tiktokOrderId: { $in: orderIds }, isCurrent: { $ne: false } }, { $set: { reconciliationStatus: "awaiting_cost", capitalCostKnown: false }, $unset: { capitalCostMinor: 1, profitMinor: 1 } });
+  await Settlement.updateMany({ shopId, statementId: { $in: statementIds }, isCurrent: { $ne: false } }, { $set: { reconciliationStatus: "awaiting_reconciliation" }, $unset: { calculatedProfitMinor: 1, profitMarginBasisPoints: 1 } });
+  const settlements = await Settlement.find({ shopId, statementId: { $in: statementIds }, isCurrent: { $ne: false } }).select("_id").lean();
   await Earning.updateMany({ shopId, linkedSettlementIds: { $in: settlements.map(row => row._id) } }, { $set: { reconciliationStatus: "awaiting_cost" }, $unset: { capitalCostMinor: 1, profitMinor: 1 } });
   invalidateFinanceCache(shopId);
 }

@@ -118,7 +118,7 @@ export async function reconcileTikTokEarnings(shop, start, end, refreshedSettlem
   const processBatch = async earnings => {
     if (!earnings.length) return;
     const dates = earnings.map(row => new Date(row.transactionDate).getTime());
-    const candidates = await TikTokSettlement.find({ shopId: shop.shopId, settlementDate: { $gte: new Date(Math.min(...dates) - 30 * 86400_000), $lte: new Date(Math.max(...dates) + 86400_000) }, netSettlementMinor: { $in: [...new Set(earnings.map(row => row.amountMinor))] } }).lean();
+    const candidates = await TikTokSettlement.find({ shopId: shop.shopId, isCurrent: { $ne: false }, settlementDate: { $gte: new Date(Math.min(...dates) - 30 * 86400_000), $lte: new Date(Math.max(...dates) + 86400_000) }, netSettlementMinor: { $in: [...new Set(earnings.map(row => row.amountMinor))] } }).lean();
     const adjustmentCounts = await FinanceTransaction.aggregate([{ $match: { shopId: shop.shopId, statementId: { $in: candidates.map(row => row.statementId) }, isCurrent: { $ne: false }, transactionType: { $ne: "ORDER" } } }, { $group: { _id: "$statementId", count: { $sum: 1 } } }]);
     const adjustments = new Map(adjustmentCounts.map(row => [row._id, row.count])); const operations = [];
     for (const earning of earnings) {
@@ -145,6 +145,42 @@ export async function reconcileTikTokEarnings(shop, start, end, refreshedSettlem
     await processBatch(batch);
   }
   return reconciled;
+}
+
+// A missing list entry alone is insufficient: the detail response must explicitly
+// confirm a complete, empty statement with a zero settlement amount.
+export function isSupersededStatementDetail(detail) {
+  return Array.isArray(detail?.transactions) && detail.transactions.length === 0 && !detail.next_page_token &&
+    String(detail.total_count) === "0" &&
+    /^-?0+(?:\.0{1,2})?$/.test(String(detail.total_settlement_amount ?? ""));
+}
+
+export function supersededStatementUpdate(statement, detail, now = new Date()) {
+  if (!isSupersededStatementDetail(detail)) throw failure("TikTok did not confirm an empty zero-value statement.", 409);
+  const fields = ["totalRevenueMinor", "totalFeesMinor", "totalTaxesMinor", "totalRefundsMinor", "totalAdjustmentsMinor", "netSettlementMinor", "totalCapitalCostMinor", "unreconciledAmountMinor"];
+  const previous = Object.fromEntries([...fields, "calculatedProfitMinor", "profitMarginBasisPoints", "transactionCount", "orderCount", "reconciliationStatus", "sourceTotals", "lastSyncedAt"].filter(field => statement[field] !== undefined).map(field => [field, statement[field]]));
+  return {
+    $set: { ...Object.fromEntries(fields.map(field => [field, "0"])), orderCount: 0, transactionCount: 0, isCurrent: false, reconciliationStatus: "superseded", supersededAt: now, lastSyncedAt: now, retryCount: 0, lastRetriedAt: null,
+      sourceTotals: { paymentStatus: detail.status, totalSettlementAmount: String(detail.total_settlement_amount), payableAmount: detail.payable_amount, status: detail.status } },
+    $unset: { calculatedProfitMinor: 1, profitMarginBasisPoints: 1 },
+    $push: { supersessionHistory: { verifiedAt: now, reason: "absent_from_complete_statement_list_and_verified_empty", detail: { totalSettlementAmount: String(detail.total_settlement_amount), transactionCount: 0 }, previous } },
+  };
+}
+
+export async function supersedeStatement(shopId, statementId, detail, owner) {
+  // Statement, transaction and earnings changes must commit together. The Atlas
+  // replica set supports transactions; an interrupted attempt leaves all rows intact.
+  return TikTokSettlement.db.transaction(async session => {
+    const statement = await TikTokSettlement.findOne({ shopId, statementId, isCurrent: { $ne: false } }).session(session).lean();
+    if (!statement) return false;
+    const lease = await TikTokShop.updateOne({ shopId, settlementSyncOwner: owner, settlementSyncLeaseUntil: { $gt: new Date() } }, { $max: { settlementSyncLeaseUntil: new Date(Date.now() + 30 * 60_000) } }, { session });
+    if (lease.matchedCount !== 1) throw failure("Synchronization lease was lost.", 409);
+    const update = supersededStatementUpdate(statement, detail);
+    await TikTokSettlement.updateOne({ _id: statement._id, isCurrent: { $ne: false } }, update, { session });
+    await FinanceTransaction.updateMany({ shopId, statementId, isCurrent: { $ne: false } }, { $set: { isCurrent: false } }, { session });
+    await TikTokEarning.updateMany({ shopId, linkedSettlementIds: statement._id }, { $set: { linkedSettlementIds: [], reconciliationStatus: "awaiting_transactions", orderCount: 0, adjustmentCount: 0 }, $unset: { capitalCostMinor: 1, profitMinor: 1 } }, { session });
+    return true;
+  });
 }
 export async function getOrderFinance(shop, order, statementId, financeByOrder, bypass = false) {
   financeByOrder.checkedOrders?.add(order.orderId);
@@ -175,12 +211,13 @@ export async function getOrderFinance(shop, order, statementId, financeByOrder, 
 export async function importStatement(shop, statementId, financeByOrder, { summary, bypass = false } = {}) {
   let token; let root; let statementDate; const imported = new Map(); const seen = new Set();
   const existing = await TikTokSettlement.findOne({ shopId: shop.shopId, statementId }).lean();
+  const restoring = existing?.isCurrent === false;
   do {
     const data = await tiktokRequest(`/finance/202501/statements/${encodeURIComponent(statementId)}/statement_transactions`, { query: { page_size: 100, page_token: token, sort_field: "order_create_time", sort_order: "ASC", shop_cipher: shop.shopCipher } });
     if (!Array.isArray(data.transactions)) throw failure("TikTok returned an invalid statement page.");
     if (data.transactions.some(row => !row.id)) throw failure("TikTok returned a statement transaction without an ID.");
     root ||= data;
-    if (!token && existing) {
+    if (!token && existing && !restoring) {
       // Partial corrections must never leave the old profit labelled confirmed.
       await TikTokSettlement.updateOne({ _id: existing._id }, { $set: { reconciliationStatus: "awaiting_reconciliation" }, $unset: { calculatedProfitMinor: 1, profitMarginBasisPoints: 1 } });
       await TikTokEarning.updateMany({ shopId: shop.shopId, linkedSettlementIds: existing._id }, { $set: { reconciliationStatus: "awaiting_cost" }, $unset: { capitalCostMinor: 1, profitMinor: 1 } });
@@ -207,6 +244,7 @@ export async function importStatement(shop, statementId, financeByOrder, { summa
     for (const row of distinctBy(data.transactions, row => String(row.id))) {
       if (!row.id) continue;
       const normalized = normalizeFinanceTransaction(row, { shopId: shop.shopId, statementId, statementDate, currency: data.currency || "PHP", order: byOrder.get(String(row.order_id || "")), orderFinance: financeByOrder.get(String(row.order_id || "")) });
+      if (restoring) normalized.isCurrent = false;
       normalizedRows.push(normalized); imported.set(normalized.transactionId, normalized);
     }
     const previous = await FinanceTransaction.find({ shopId: shop.shopId, transactionId: { $in: normalizedRows.map(row => row.transactionId) } }).lean();
@@ -228,18 +266,30 @@ export async function importStatement(shop, statementId, financeByOrder, { summa
   await syncBulkWrite(FinanceTransaction, ambiguousCosts);
   const totals = [...imported.values()].reduce((acc, row) => { for (const key of ["revenueMinor", "feeMinor", "taxMinor", "refundMinor", "adjustmentMinor", "settlementMinor"]) acc[key] += BigInt(row[key] || 0); if (row.capitalCostKnown) acc.capital += BigInt(row.capitalCostMinor || 0); else { acc.unknown += BigInt(row.settlementMinor || 0); acc.unknownCount++; } if (row.tiktokOrderId) acc.orders.add(row.tiktokOrderId); return acc; }, { revenueMinor: 0n, feeMinor: 0n, taxMinor: 0n, refundMinor: 0n, adjustmentMinor: 0n, settlementMinor: 0n, capital: 0n, unknown: 0n, unknownCount: 0, orders: new Set() });
   const expected = financeMinor(root?.total_settlement_amount, "statement settlement"); const mismatch = root?.total_settlement_amount != null && expected !== totals.settlementMinor;
+  if (restoring && (root?.total_settlement_amount == null || mismatch)) throw failure("Republished statement has an unverified settlement total.", 502);
   // Retain corrected-away rows for audit without including them in current details or metrics.
   if (!mismatch) await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId, transactionId: { $nin: [...imported.keys()] } }, { $set: { isCurrent: false } });
   const status = mismatch ? "amount_mismatch" : totals.unknownCount > 0 ? "awaiting_reconciliation" : "reconciled";
   const profit = status === "reconciled" ? totals.settlementMinor - totals.capital : null;
-  await TikTokSettlement.findOneAndUpdate({ shopId: shop.shopId, statementId }, nullableUpdate({ settlementDate: statementDate, currency: root?.currency || "PHP", totalRevenueMinor: minorString(totals.revenueMinor), totalFeesMinor: minorString(totals.feeMinor), totalTaxesMinor: minorString(totals.taxMinor), totalRefundsMinor: minorString(totals.refundMinor), totalAdjustmentsMinor: minorString(totals.adjustmentMinor), netSettlementMinor: minorString(totals.settlementMinor), totalCapitalCostMinor: minorString(totals.capital), calculatedProfitMinor: profit == null ? undefined : minorString(profit), profitMarginBasisPoints: profit != null && totals.settlementMinor > 0n ? Number(profit * 10000n / totals.settlementMinor) : undefined, unreconciledAmountMinor: minorString(totals.unknown), orderCount: totals.orders.size, transactionCount: imported.size, reconciliationStatus: status, sourceTotals: { paymentStatus: summary?.payment_status || root?.status, totalSettlementAmount: root?.total_settlement_amount, payableAmount: root?.payable_amount, status: root?.status }, lastSyncedAt: new Date() }), { upsert: true });
+  const statementUpdate = nullableUpdate({ settlementDate: statementDate, isCurrent: true, ...(existing?.supersededAt ? { supersededAt: undefined } : {}), currency: root?.currency || "PHP", totalRevenueMinor: minorString(totals.revenueMinor), totalFeesMinor: minorString(totals.feeMinor), totalTaxesMinor: minorString(totals.taxMinor), totalRefundsMinor: minorString(totals.refundMinor), totalAdjustmentsMinor: minorString(totals.adjustmentMinor), netSettlementMinor: minorString(totals.settlementMinor), totalCapitalCostMinor: minorString(totals.capital), calculatedProfitMinor: profit == null ? undefined : minorString(profit), profitMarginBasisPoints: profit != null && totals.settlementMinor > 0n ? Number(profit * 10000n / totals.settlementMinor) : undefined, unreconciledAmountMinor: minorString(totals.unknown), orderCount: totals.orders.size, transactionCount: imported.size, reconciliationStatus: status, sourceTotals: { paymentStatus: summary?.payment_status || root?.status, totalSettlementAmount: root?.total_settlement_amount, payableAmount: root?.payable_amount, status: root?.status }, lastSyncedAt: new Date() });
+  if (restoring) {
+    await TikTokSettlement.db.transaction(async session => {
+      await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId, transactionId: { $in: [...imported.keys()] } }, { $set: { isCurrent: true } }, { session });
+      await TikTokSettlement.findOneAndUpdate({ shopId: shop.shopId, statementId }, statementUpdate, { session, upsert: true });
+    });
+  } else await TikTokSettlement.findOneAndUpdate({ shopId: shop.shopId, statementId }, statementUpdate, { upsert: true });
   return { transactions: imported.size, reconciled: status === "reconciled" };
 }
 
 export async function syncTikTokSettlements({ from, to = new Date(), mode = "manual", forceFull = false } = {}) {
   const shop = await connectedShop();
   const periodicFull = !from && (!shop.lastFullFinanceSyncAt || Date.now() - new Date(shop.lastFullFinanceSyncAt).getTime() > Math.max(1, Number(process.env.TIKTOK_FINANCE_FULL_REFRESH_DAYS) || 7) * 86400_000);
-  const { start, end, advance, full } = syncWindow({ checkpoint: shop.financeCheckpoint, from, to, forceFull: forceFull || periodicFull, overlap: Math.max(1, Number(process.env.TIKTOK_FINANCE_OVERLAP_DAYS) || 2) * 86400_000 });
+  const overlap = Math.max(1, Number(process.env.TIKTOK_FINANCE_OVERLAP_DAYS) || 2) * 86400_000;
+  const { start, end, advance, full } = syncWindow({ checkpoint: shop.financeCheckpoint, from, to, forceFull: forceFull || periodicFull, overlap });
+  // Earnings discovery may reach years further back than the requested sync.
+  // Retire omitted statements only in the explicit date range or normal checkpoint
+  // overlap, including during periodic full refreshes. Older repairs need a reviewed range.
+  const supersessionStart = from && !forceFull ? start : new Date(Math.max(0, Math.min(end.getTime(), shop.financeCheckpoint ? new Date(shop.financeCheckpoint).getTime() : end.getTime()) - overlap));
   const owner = await acquire(shop);
   let leaseLost = false;
   const heartbeat=setInterval(()=>TikTokShop.updateOne({_id:shop._id,settlementSyncOwner:owner},{$set:{settlementSyncLeaseUntil:new Date(Date.now()+30*60_000)}}).then(result=>{if(result.matchedCount===0)leaseLost=true;}).catch(()=>{}),10*60_000); heartbeat.unref?.();
@@ -254,13 +304,19 @@ export async function syncTikTokSettlements({ from, to = new Date(), mode = "man
     const unmatchedEarning = await TikTokEarning.findOne({ shopId: shop.shopId, type: "SETTLE", reconciliationStatus: { $ne: "reconciled" }, transactionDate: { $lte: end } }).sort({ transactionDate: 1 }).lean();
     const discoveryStart = unmatchedEarning ? new Date(Math.max(0, Math.min(start.getTime(), new Date(unmatchedEarning.transactionDate).getTime() - 30 * 86400_000))) : start;
     // Discover statements directly, including adjustments with no local order.
-    const statements = new Map(); let token; const seen = new Set(); let pages = 0;
+    const statements = new Map(); const listedIds = new Set(); let advertisedCount; let token; const seen = new Set(); let pages = 0;
     do {
       const page = await tiktokRequest("/finance/202309/statements", { query: { shop_cipher: shop.shopCipher, page_size: 100, page_token: token, sort_field: "statement_time", sort_order: "ASC", ...lowerTimeFilter("statement_time_ge", new Date(Math.max(0, discoveryStart.getTime() - 86400_000))) } });
       if (!Array.isArray(page.statements) || page.statements.some(row => !row.id)) throw failure("TikTok returned an invalid statement list.");
+      if (page.total_count != null) {
+        const count = Number(page.total_count);
+        if (!Number.isSafeInteger(count) || count < 0 || (advertisedCount !== undefined && advertisedCount !== count)) throw failure("TikTok returned inconsistent statement pagination.");
+        advertisedCount = count;
+      }
       // TikTok statement filters use generation-day boundaries that can exclude the current business day.
       // Fetch from one day earlier with no upper bound, then enforce exact returned statement dates locally.
       for (const row of page.statements) {
+        listedIds.add(String(row.id));
         const date = at(row.statement_time);
         if (!date || !Number.isFinite(date.getTime())) throw failure("TikTok returned a statement without a valid date.");
         if (date >= discoveryStart && date <= end) statements.set(String(row.id), row);
@@ -268,7 +324,20 @@ export async function syncTikTokSettlements({ from, to = new Date(), mode = "man
       pages++; await reportSync({ stage: "Discovering finance statements", processed: 0, pages });
       token = nextSyncToken(page.next_page_token, seen);
     } while (token);
-    const unresolved = await TikTokSettlement.find({ shopId: shop.shopId, $or: [{ reconciliationStatus: { $nin: forceFull ? ["reconciled"] : ["reconciled", "unmatchable"] } }, { "sourceTotals.paymentStatus": { $in: ["PROCESSING", "FAILED"] } }] }).select("statementId settlementDate sourceTotals").lean();
+    if (advertisedCount !== undefined && listedIds.size !== advertisedCount) throw failure("TikTok returned an incomplete statement list.");
+    // The source list is complete for the covered range. Verify disappeared local
+    // statements individually rather than treating list omission as cancellation.
+    const coveredSupersessionStart = new Date(Math.max(discoveryStart.getTime(), supersessionStart.getTime()));
+    const disappeared = await TikTokSettlement.find({ shopId: shop.shopId, isCurrent: { $ne: false }, settlementDate: { $gte: coveredSupersessionStart, $lte: end }, statementId: { $nin: [...listedIds] }, $or: [{ transactionCount: { $gt: 0 } }, { netSettlementMinor: { $nin: ["0", null] } }, { totalCapitalCostMinor: { $nin: ["0", null] } }] }).select("statementId").lean();
+    const supersededIds = []; let unverifiedMissingStatements = 0;
+    for (const row of disappeared) {
+      if (leaseLost) throw failure("Synchronization lease was lost.", 409);
+      const detail = await tiktokRequest(`/finance/202501/statements/${encodeURIComponent(row.statementId)}/statement_transactions`, { query: { page_size: 100, sort_field: "order_create_time", sort_order: "ASC", shop_cipher: shop.shopCipher } });
+      if (!isSupersededStatementDetail(detail)) { unverifiedMissingStatements++; continue; }
+      if (leaseLost) throw failure("Synchronization lease was lost.", 409);
+      if (await supersedeStatement(shop.shopId, row.statementId, detail, owner)) supersededIds.push(row.statementId);
+    }
+    const unresolved = await TikTokSettlement.find({ shopId: shop.shopId, isCurrent: { $ne: false }, $or: [{ reconciliationStatus: { $nin: forceFull ? ["reconciled"] : ["reconciled", "unmatchable"] } }, { "sourceTotals.paymentStatus": { $in: ["PROCESSING", "FAILED"] } }] }).select("statementId settlementDate sourceTotals").lean();
     const unresolvedIds = new Set(unresolved.map(row => row.statementId));
     for (const row of unresolved) if (!statements.has(row.statementId)) statements.set(row.statementId, { statement_time: Math.floor(new Date(row.settlementDate).getTime() / 1000), payment_status: row.sourceTotals?.paymentStatus });
     // Retry older incomplete transactions even when the parent statement was previously marked complete.
@@ -282,8 +351,8 @@ export async function syncTikTokSettlements({ from, to = new Date(), mode = "man
     if (forceFull) for (const id of statements.keys()) resetIds.add(id);
     for (const id of resetIds) {
       if (leaseLost) throw failure("Synchronization lease was lost.", 409);
-      await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId: id, reconciliationStatus: { $in: ["awaiting_order", "unmatchable"] } }, { $set: { reconciliationStatus: "awaiting_order", retryCount: 0, lastRetriedAt: null } });
-      await TikTokSettlement.updateOne({ shopId: shop.shopId, statementId: id }, { $set: { reconciliationStatus: "awaiting_reconciliation", retryCount: 0, lastRetriedAt: null } });
+      await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId: id, isCurrent: { $ne: false }, reconciliationStatus: { $in: ["awaiting_order", "unmatchable"] } }, { $set: { reconciliationStatus: "awaiting_order", retryCount: 0, lastRetriedAt: null } });
+      await TikTokSettlement.updateOne({ shopId: shop.shopId, statementId: id, isCurrent: { $ne: false } }, { $set: { reconciliationStatus: "awaiting_reconciliation", retryCount: 0, lastRetriedAt: null } });
       if (!statements.has(id)) statements.set(id, undefined);
       unresolvedIds.add(id);
     }
@@ -300,20 +369,20 @@ export async function syncTikTokSettlements({ from, to = new Date(), mode = "man
       const retryCount = missingOrders ? (retry?.retryCount || 0) + 1 : 0;
       const lastRetriedAt = missingOrders ? new Date() : null;
       await TikTokSettlement.updateOne({ shopId: shop.shopId, statementId: id }, { $set: { retryCount, lastRetriedAt, ...(retryCount >= maxRetries ? { reconciliationStatus: "unmatchable" } : {}) } });
-      await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId: id }, { $set: { retryCount: 0, lastRetriedAt: null } });
-      await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId: id, reconciliationStatus: "awaiting_order" }, { $set: { retryCount, lastRetriedAt, ...(retryCount >= maxRetries ? { reconciliationStatus: "unmatchable" } : {}) } });
+      await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId: id, isCurrent: { $ne: false } }, { $set: { retryCount: 0, lastRetriedAt: null } });
+      await FinanceTransaction.updateMany({ shopId: shop.shopId, statementId: id, isCurrent: { $ne: false }, reconciliationStatus: "awaiting_order" }, { $set: { retryCount, lastRetriedAt, ...(retryCount >= maxRetries ? { reconciliationStatus: "unmatchable" } : {}) } });
       transactions += result.transactions; if (result.reconciled) reconciled++;
       processed++; await reportSync({ stage: "Reconciling statements", processed, recordsProcessed: transactions, total: statements.size, pages });
     }
     if (leaseLost) throw failure("Synchronization lease was lost.", 409);
     // Refresh linked earnings even when they were reconciled earlier and lie outside this date range.
-    const refreshedSettlementIds = statements.size ? await TikTokSettlement.distinct("_id", { shopId: shop.shopId, statementId: { $in: [...statements.keys()] } }) : [];
+    const refreshedSettlementIds = statements.size || supersededIds.length ? await TikTokSettlement.distinct("_id", { shopId: shop.shopId, statementId: { $in: [...statements.keys(), ...supersededIds] } }) : [];
     const reconciledEarnings = await reconcileTikTokEarnings(shop, start, end, refreshedSettlementIds);
     Object.assign(log, { status: "completed", ordersChecked: financeByOrder.checkedOrders.size, statementsFound: statements.size, transactionsImported: transactions, reconciledStatements: reconciled, completedAt: new Date() }); await log.save();
     const checkpointUpdate = await TikTokShop.updateOne({ _id: shop._id, settlementSyncOwner: owner }, { $max: { lastSettlementSyncAt: new Date(), ...(advance ? { financeCheckpoint: end } : {}), ...(full ? { lastFullFinanceSyncAt: end } : {}) } });
     if (checkpointUpdate.matchedCount !== 1) throw failure("Synchronization lease was lost before saving its checkpoint. Retry safely.", 409);
     invalidateFinanceCache(shop.shopId);
-    return { earnings, reconciledEarnings, orders: financeByOrder.checkedOrders.size, statements: statements.size, transactions, reconciled, synchronizedAt: end, inventoryChanged: false };
+    return { earnings, reconciledEarnings, supersededStatements: supersededIds.length, unverifiedMissingStatements, orders: financeByOrder.checkedOrders.size, statements: statements.size, transactions, reconciled, synchronizedAt: end, inventoryChanged: false };
   } catch (error) { if (log) { log.status = "failed"; log.errorMessage = error.message; log.completedAt = new Date(); try { await log.save(); } catch (saveError) { console.warn(`Could not save finance sync failure: ${saveError.message}`); } } throw error; }
   finally { clearInterval(heartbeat); await TikTokShop.updateOne({ _id: shop._id, settlementSyncOwner: owner }, { $unset: { settlementSyncLeaseUntil: 1, settlementSyncOwner: 1 } }); }
 }
@@ -325,8 +394,8 @@ const rangeFilter = (from, to) => {
   return { $gte: new Date(from + "T00:00:00" + SHOP_TZ_OFFSET), $lte: new Date(to + "T23:59:59.999" + SHOP_TZ_OFFSET) };
 };
 const publicSettlement = row => ({ ...row, totalRevenue: fromMinor(row.totalRevenueMinor), totalFees: fromMinor(row.totalFeesMinor), totalTaxes: fromMinor(row.totalTaxesMinor), totalRefunds: fromMinor(row.totalRefundsMinor), totalAdjustments: fromMinor(row.totalAdjustmentsMinor), netSettlement: fromMinor(row.netSettlementMinor), totalCapitalCost: fromMinor(row.totalCapitalCostMinor), calculatedProfit: row.calculatedProfitMinor == null ? null : fromMinor(row.calculatedProfitMinor), profitMargin: row.profitMarginBasisPoints == null ? null : row.profitMarginBasisPoints / 100, unreconciledAmount: fromMinor(row.unreconciledAmountMinor) });
-export async function financeOverview(from, to) { rangeFilter(from, to); const shop = await TikTokShop.findOne({ key: "singleton" }).lean(); const rows = shop?.shopId ? await TikTokSettlement.find({ shopId: shop.shopId, currency: "PHP", settlementDate: rangeFilter(from, to) }).lean() : []; const confirmed = rows.filter(row => row.reconciliationStatus === "reconciled"); const confirmedNet = confirmed.reduce((sum, row) => sum + BigInt(row.netSettlementMinor || 0), 0n); const confirmedProfit = confirmed.reduce((sum, row) => sum + BigInt(row.calculatedProfitMinor || 0), 0n); const fields = ["totalRevenueMinor", "totalFeesMinor", "totalTaxesMinor", "netSettlementMinor", "totalCapitalCostMinor", "calculatedProfitMinor", "unreconciledAmountMinor"]; const sums = Object.fromEntries(fields.map(field => [field, rows.reduce((sum, row) => sum + BigInt(row[field] || 0), 0n)])); return { grossRevenue: fromMinor(sums.totalRevenueMinor), fees: fromMinor(sums.totalFeesMinor), taxes: fromMinor(sums.totalTaxesMinor), netSettlement: fromMinor(sums.netSettlementMinor), capitalCost: fromMinor(sums.totalCapitalCostMinor), netProfit: fromMinor(confirmedProfit), unreconciledAmount: fromMinor(sums.unreconciledAmountMinor), profitMargin: confirmedNet > 0n ? Number(confirmedProfit * 10000n / confirmedNet) / 100 : null, statementCount: rows.length, reconciledNetSettlement: fromMinor(confirmedNet), reconciledStatementCount: confirmed.length }; }
-export async function listFinanceSettlements(from, to) { rangeFilter(from, to); const shop = await TikTokShop.findOne({ key: "singleton" }).lean(); return shop?.shopId ? (await TikTokSettlement.find({ shopId: shop.shopId, currency: "PHP", settlementDate: rangeFilter(from, to) }).sort({ settlementDate: -1 }).lean()).map(publicSettlement) : []; }
+export async function financeOverview(from, to) { rangeFilter(from, to); const shop = await TikTokShop.findOne({ key: "singleton" }).lean(); const rows = shop?.shopId ? await TikTokSettlement.find({ shopId: shop.shopId, isCurrent: { $ne: false }, currency: "PHP", settlementDate: rangeFilter(from, to) }).lean() : []; const confirmed = rows.filter(row => row.reconciliationStatus === "reconciled"); const confirmedNet = confirmed.reduce((sum, row) => sum + BigInt(row.netSettlementMinor || 0), 0n); const confirmedProfit = confirmed.reduce((sum, row) => sum + BigInt(row.calculatedProfitMinor || 0), 0n); const fields = ["totalRevenueMinor", "totalFeesMinor", "totalTaxesMinor", "netSettlementMinor", "totalCapitalCostMinor", "calculatedProfitMinor", "unreconciledAmountMinor"]; const sums = Object.fromEntries(fields.map(field => [field, rows.reduce((sum, row) => sum + BigInt(row[field] || 0), 0n)])); return { grossRevenue: fromMinor(sums.totalRevenueMinor), fees: fromMinor(sums.totalFeesMinor), taxes: fromMinor(sums.totalTaxesMinor), netSettlement: fromMinor(sums.netSettlementMinor), capitalCost: fromMinor(sums.totalCapitalCostMinor), netProfit: fromMinor(confirmedProfit), unreconciledAmount: fromMinor(sums.unreconciledAmountMinor), profitMargin: confirmedNet > 0n ? Number(confirmedProfit * 10000n / confirmedNet) / 100 : null, statementCount: rows.length, reconciledNetSettlement: fromMinor(confirmedNet), reconciledStatementCount: confirmed.length }; }
+export async function listFinanceSettlements(from, to) { rangeFilter(from, to); const shop = await TikTokShop.findOne({ key: "singleton" }).lean(); return shop?.shopId ? (await TikTokSettlement.find({ shopId: shop.shopId, isCurrent: { $ne: false }, currency: "PHP", settlementDate: rangeFilter(from, to) }).sort({ settlementDate: -1 }).lean()).map(publicSettlement) : []; }
 export const publicEarning = row => ({ ...row, amount: fromMinor(row.amountMinor), capitalCost: row.capitalCostMinor == null ? null : fromMinor(row.capitalCostMinor), profit: row.profitMinor == null ? null : fromMinor(row.profitMinor), displayType: row.type === "SETTLE" ? "Order settlement" : row.type === "WITHDRAW" ? "Withdrawal" : row.type === "TRANSFER" ? "Platform transfer" : "Withdrawal reversal" });
 export async function listTikTokEarnings(from, to) { rangeFilter(from, to); const shop = await TikTokShop.findOne({ key: "singleton" }).lean(); if (!shop?.shopId) return []; return (await TikTokEarning.find({ shopId: shop.shopId, currency: "PHP", transactionDate: rangeFilter(from, to) }).sort({ transactionDate: -1, transactionId: 1 }).lean()).map(publicEarning); }
 export { publicSettlement };

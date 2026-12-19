@@ -37,7 +37,7 @@ function settlementTotals(rows) {
 export const getDashboard = async (req, res, next) => {
   try {
     const range = getDateRange(req.query.startDate, req.query.endDate); const prior = previousRange(range); const settings = await getSettingsDocument(); const low = settings.lowStockThreshold;
-    const activeShop = await TikTokShop.findOne({ key: "singleton" }).select("shopId").lean(); const shopScope = { shopId: activeShop?.shopId || "__no_connected_shop__" }; const financeScope = { ...shopScope, currency: "PHP" };
+    const activeShop = await TikTokShop.findOne({ key: "singleton" }).select("shopId").lean(); const shopScope = { shopId: activeShop?.shopId || "__no_connected_shop__" }; const financeScope = { ...shopScope, currency: "PHP", isCurrent: { $ne: false } };
     const [settlements, priorSettlements, orderFacet, inventoryFacet, orderLogs, financeLogs, shop, reviewRows] = await Promise.all([
       TikTokSettlement.find({ ...financeScope, ...dateMatch("settlementDate", range) }).lean(),
       prior ? TikTokSettlement.find({ ...financeScope, ...dateMatch("settlementDate", prior) }).lean() : Promise.resolve([]),

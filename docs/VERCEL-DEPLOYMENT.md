@@ -1,6 +1,6 @@
 ﻿# RJE SHOP SYSTEM — Vercel deployment and readiness audit
 
-Status: **Production deployed; authentication and database readiness verified.** Prepared 2026-12-19 (Asia/Taipei). Production domain verified in Vercel project settings. Live TikTok synchronization and reconciliation remain release checks.
+Status: **Production deployed; authentication, database readiness and cloud synchronization verified. Approved targeted financial repair committed; recurrence deployment and subsequent sync verification pending.** Prepared 2026-12-19 (Asia/Taipei). See [production acceptance report](PRODUCTION-ACCEPTANCE-2026-12-19.md) for live evidence, discrepancies, usage and remaining gates.
 
 ## Architecture and deployment model
 
@@ -106,6 +106,9 @@ Manual order, product and finance sync endpoints enqueue durable MongoDB jobs ra
 - Recheck health, login, authorization, latest successful sync and settlement totals after rollback. Document incident and recovery.
 
 ## Readiness and remaining release gates
+
+- Production acceptance testing on 2026-12-19 verified the Singapore Daemon completed a scheduled finance, order and product job with no local Node server/worker running. Seven-day TikTok source comparisons matched 318 orders, 176 active product identities, seven source statements and ten earnings/withdrawal entries. At 12:09 UTC the approved targeted repair removed ₱14,851.95 from active net settlement and ₱2,863.95 from confirmed profit while preserving the two retired statements and 30 inactive transaction records. The seven-day authoritative net now matches ₱63,930.96. Additional historical candidates and one sampled stock difference remain review items. See [full acceptance evidence](PRODUCTION-ACCEPTANCE-2026-12-19.md) and [repair and rollback procedure](FINANCIAL-RECONCILIATION-DRY-RUN-2026-12-19.md).
+- The Hobby Daemon currently requests 2 GiB, which would reach its documented 420 GB-hour monthly quota after 8.75 days of uninterrupted uptime starting from zero usage. Review commercial plan requirements and the estimated production cost in the acceptance report before relying on uninterrupted monthly operation. The instance's actual CPU/RAM usage metrics were unavailable.
 
 - The repository previously tracked secrets in history. Current tracked `.env` files consist of example files only; real runtime files are ignored. Historical credential rotation and containment must be verified by the owner. The existing audit remains an open record.
 - Both dependency directories were historically tracked. Their Git index entries have been removed while the installed files were preserved. Deployment ignores generated dependencies and installs audited versions from the lockfiles. Include the index cleanup with the deployment preparation commit. Review the newly built bundle with placeholder-only preview variables.

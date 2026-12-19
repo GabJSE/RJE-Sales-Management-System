@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
 import Shop from "../models/TikTokShop.js";
 import Order from "../models/TikTokOrder.js";
 import Mapping from "../models/TikTokProductMapping.js";
@@ -23,7 +23,7 @@ import Job from "../models/TikTokSyncJob.js";
 import { encryptToken } from "../config/tiktok.js";
 import { syncTikTokOrders } from "../services/tiktokOrderService.js";
 import { syncProducts } from "../services/tiktokProductService.js";
-import { syncTikTokSettlements, reconcileTikTokEarnings, importStatement, financeOverview, listFinanceSettlements, listTikTokEarnings } from "../services/tiktokSettlementService.js";
+import { syncTikTokSettlements, reconcileTikTokEarnings, importStatement, financeOverview, listFinanceSettlements, listTikTokEarnings, isSupersededStatementDetail } from "../services/tiktokSettlementService.js";
 import { enqueueSync, recoverExpiredJobs, runNextSyncJob } from "../services/tiktokSyncJobService.js";
 import { summarizeProductSettlements, productSettlementMetrics } from "../services/tiktokProductMetricsService.js";
 import { invalidateFinanceCache } from "../services/financeCacheService.js";
@@ -34,7 +34,7 @@ let server;
 before(async () => {
   // Never load .env or connect to an existing database.
   Object.assign(process.env, { TIKTOK_APP_KEY: "fixture", TIKTOK_APP_SECRET: "fixture-secret", TIKTOK_SERVICE_ID: "fixture", TIKTOK_REDIRECT_URI: "https://example.test/callback", TIKTOK_TOKEN_ENCRYPTION_KEY: "a".repeat(64), TIKTOK_API_BASE_URL: "https://example.test" });
-  server = await MongoMemoryServer.create({ binary: { downloadDir: fileURLToPath(new URL("../node_modules/.cache/mongodb-memory-server", import.meta.url)) } }); await mongoose.connect(server.getUri("sync_tests"));
+  server = await MongoMemoryReplSet.create({ replSet: { count: 1 }, binary: { downloadDir: fileURLToPath(new URL("../node_modules/.cache/mongodb-memory-server", import.meta.url)) } }); await mongoose.connect(server.getUri("sync_tests"));
   await Promise.all(Object.values(mongoose.models).map(model => model.init()));
 });
 after(async () => { await mongoose.disconnect(); if (server) await server.stop(); });
@@ -556,6 +556,124 @@ test("corrected-away transactions stay stored but leave current details and tota
   const detail = await callFinance(financeController.settlementDetail, {}, { id: String(statement._id) });
   assert.equal(statement.netSettlementMinor, "600"); assert.equal(detail.transactions.length, 1);
   assert.equal(await Transaction.countDocuments(), 2); assert.equal((await Transaction.findOne({ transactionId: "b" })).isCurrent, false);
+});
+
+test("an authoritative empty replacement retires the old statement, preserves history and recalculates earnings and margins exactly once", async t => {
+  const date = new Date(Date.now() - 60_000);
+  await Order.create(cachedOrder());
+  const old = await Settlement.create({ shopId: "shop", statementId: "old", settlementDate: date, netSettlementMinor: "8000", totalCapitalCostMinor: "2000", calculatedProfitMinor: "6000", reconciliationStatus: "reconciled", transactionCount: 1 });
+  await Transaction.create({ shopId: "shop", statementId: "old", transactionId: "old-tx", tiktokOrderId: "o1", transactionType: "ORDER", revenueMinor: "10000", settlementMinor: "8000", capitalCostMinor: "2000", profitMinor: "6000", capitalCostKnown: true, reconciliationStatus: "reconciled" });
+  await Earning.create({ shopId: "shop", transactionId: "earning", type: "SETTLE", status: "SUCCESS", amountMinor: "8000", originalAmount: "80", currency: "PHP", transactionDate: date, linkedSettlementIds: [old._id], reconciliationStatus: "reconciled", capitalCostMinor: "2000", profitMinor: "6000" });
+  let oldReads = 0;
+  let republished = false;
+  let invalidRepublishedTotal = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.endsWith("withdrawals")) return reply({ withdrawals: [] });
+    if (url.pathname === "/finance/202309/statements") return reply({ statements: [{ id: "new", statement_time: Math.floor(date.getTime() / 1000) }, ...(republished ? [{ id: "old", statement_time: Math.floor(date.getTime() / 1000) }] : [])], total_count: republished ? 2 : 1 });
+    if (url.pathname.includes("/statements/old/")) { oldReads++; if (!republished) return reply({ total_count: 0, total_settlement_amount: "0", transactions: [], status: "SETTLED" }); }
+    if (url.pathname.includes("/statements/")) return reply({ total_count: 1, total_settlement_amount: invalidRepublishedTotal && url.pathname.includes("/old/") ? "81" : "80", currency: "PHP", transactions: [{ ...financeRow(), id: url.pathname.includes("/old/") ? "old-tx" : "new-tx" }] });
+    if (url.pathname.includes("/orders/")) return reply({ sku_transactions: [{ sku_id: "s1", statement_id: "new", quantity: 2, revenue_amount: "100" }, { sku_id: "s1", statement_id: "old", quantity: 2, revenue_amount: "100" }] });
+    throw new Error("Unexpected fixture API path");
+  });
+  const range = { from: new Date(date.getTime() - 60_000), to: new Date() };
+  const first = await syncTikTokSettlements(range);
+  assert.equal(first.supersededStatements, 1);
+  const retired = await Settlement.findOne({ statementId: "old" }).lean();
+  assert.equal(retired.isCurrent, false); assert.equal(retired.reconciliationStatus, "superseded");
+  assert.equal(retired.netSettlementMinor, "0"); assert.equal(retired.calculatedProfitMinor, undefined);
+  assert.equal(retired.supersessionHistory[0].previous.netSettlementMinor, "8000");
+  assert.equal(retired.supersessionHistory[0].previous.calculatedProfitMinor, "6000");
+  const inactive = await Transaction.findOne({ transactionId: "old-tx" });
+  assert.equal(inactive.isCurrent, false); assert.equal(inactive.profitMinor, "6000");
+  const earning = await Earning.findOne({ transactionId: "earning" });
+  assert.equal(earning.reconciliationStatus, "reconciled"); assert.equal(String(earning.linkedSettlementIds[0]), String((await Settlement.findOne({ statementId: "new" }))._id));
+  assert.equal((await financeOverview("2020-01-01", "2099-12-31")).netSettlement, 80);
+  assert.equal((await listFinanceSettlements("2020-01-01", "2099-12-31")).length, 1);
+  const product = { tiktokSkuId: "s1", tiktokProductId: "p1", currency: "PHP" };
+  const actual = (await productSettlementMetrics("shop", [product])).get("s1");
+  assert.equal(actual.settlementTransactionCount, 1); assert.equal(actual.settledCapitalCost, 20); assert.equal(actual.settledProfit, 60);
+  await syncTikTokSettlements(range);
+  assert.equal(oldReads, 1); assert.equal((await Settlement.findOne({ statementId: "old" })).supersessionHistory.length, 1);
+  assert.equal(await Transaction.countDocuments(), 2);
+  republished = true;
+  invalidRepublishedTotal = true;
+  await assert.rejects(syncTikTokSettlements(range), /unverified settlement total/);
+  assert.equal((await Settlement.findOne({ statementId: "old" })).isCurrent, false);
+  assert.equal((await Transaction.findOne({ transactionId: "old-tx" })).isCurrent, false);
+  invalidRepublishedTotal = false;
+  await syncTikTokSettlements(range);
+  const restored = await Settlement.findOne({ statementId: "old" });
+  assert.equal(restored.isCurrent, true); assert.equal(restored.supersededAt, undefined); assert.equal(restored.supersessionHistory.length, 1);
+  assert.equal((await Transaction.findOne({ transactionId: "old-tx" })).isCurrent, true);
+  assert.equal(await Transaction.countDocuments(), 2);
+});
+
+test("incomplete source listing cannot retire an existing statement", async t => {
+  const date = new Date(Date.now() - 60_000);
+  await Settlement.create({ shopId: "shop", statementId: "old", settlementDate: date, netSettlementMinor: "1000", calculatedProfitMinor: "1000", reconciliationStatus: "reconciled" });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.endsWith("withdrawals")) return reply({ withdrawals: [] });
+    if (url.pathname === "/finance/202309/statements") return reply({ statements: [], total_count: 1 });
+    throw new Error("Incomplete listing must never check statement supersession");
+  });
+  await assert.rejects(syncTikTokSettlements({ from: new Date(date.getTime() - 60_000) }), /incomplete statement list/);
+  const unchanged = await Settlement.findOne(); assert.equal(unchanged.isCurrent, true); assert.equal(unchanged.calculatedProfitMinor, "1000");
+});
+
+test("list omission with incomplete or nonzero statement detail leaves existing financial data intact", async t => {
+  for (const detail of [{ transactions: [], total_settlement_amount: "0" }, { transactions: [], total_count: 1, total_settlement_amount: "0" }, { transactions: [], total_count: 0, total_settlement_amount: "0", next_page_token: "next" }, { transactions: [], total_count: 0, total_settlement_amount: "10" }, { transactions: [{ id: "row" }], total_count: 1, total_settlement_amount: "0" }]) assert.equal(isSupersededStatementDetail(detail), false);
+  const date = new Date(Date.now() - 60_000);
+  await Settlement.create({ shopId: "shop", statementId: "old", settlementDate: date, netSettlementMinor: "1000", calculatedProfitMinor: "1000", reconciliationStatus: "reconciled" });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.endsWith("withdrawals")) return reply({ withdrawals: [] });
+    if (url.pathname === "/finance/202309/statements") return reply({ statements: [], total_count: 0 });
+    if (url.pathname.includes("/statements/old/")) return reply({ transactions: [], total_count: 1, total_settlement_amount: "0" });
+    throw new Error("Unexpected fixture API path");
+  });
+  const result = await syncTikTokSettlements({ from: new Date(date.getTime() - 60_000) });
+  assert.equal(result.unverifiedMissingStatements, 1); assert.equal(result.supersededStatements, 0);
+  const unchanged = await Settlement.findOne(); assert.equal(unchanged.isCurrent, true); assert.equal(unchanged.calculatedProfitMinor, "1000");
+});
+
+test("a failed supersession transaction rolls back statement and finance changes", async t => {
+  const date = new Date(Date.now() - 60_000);
+  const old = await Settlement.create({ shopId: "shop", statementId: "old", settlementDate: date, netSettlementMinor: "1000", calculatedProfitMinor: "1000", reconciliationStatus: "reconciled", transactionCount: 1 });
+  await Transaction.create({ shopId: "shop", statementId: "old", transactionId: "old-tx", settlementMinor: "1000", profitMinor: "1000", reconciliationStatus: "reconciled" });
+  await Earning.create({ shopId: "shop", transactionId: "earning", type: "SETTLE", amountMinor: "1000", originalAmount: "10", currency: "PHP", transactionDate: date, linkedSettlementIds: [old._id], reconciliationStatus: "reconciled", profitMinor: "1000" });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.endsWith("withdrawals")) return reply({ withdrawals: [] });
+    if (url.pathname === "/finance/202309/statements") return reply({ statements: [], total_count: 0 });
+    if (url.pathname.includes("/statements/old/")) return reply({ transactions: [], total_count: 0, total_settlement_amount: "0" });
+    throw new Error("Unexpected fixture API path");
+  });
+  t.mock.method(Earning, "updateMany", async () => { throw new Error("Fixture interrupted supersession"); });
+  await assert.rejects(syncTikTokSettlements({ from: new Date(date.getTime() - 60_000) }), /interrupted supersession/);
+  const statement = await Settlement.findOne(); assert.equal(statement.isCurrent, true); assert.equal(statement.calculatedProfitMinor, "1000"); assert.equal(statement.supersessionHistory, undefined);
+  assert.equal((await Transaction.findOne()).isCurrent, true);
+  assert.equal((await Earning.findOne()).profitMinor, "1000");
+});
+
+test("older earnings discovery cannot retire statements outside the incremental correction window", async t => {
+  const now = new Date(); const older = new Date(now.getTime() - 60 * 86400_000);
+  await Shop.updateOne({}, { financeCheckpoint: now, lastFullFinanceSyncAt: now });
+  await Settlement.create({ shopId: "shop", statementId: "historical", settlementDate: older, netSettlementMinor: "1000", calculatedProfitMinor: "1000", reconciliationStatus: "reconciled", transactionCount: 1 });
+  await Earning.create({ shopId: "shop", transactionId: "older-earning", type: "SETTLE", amountMinor: "2000", originalAmount: "20", currency: "PHP", transactionDate: older, reconciliationStatus: "awaiting_transactions" });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.endsWith("withdrawals")) return reply({ withdrawals: [] });
+    if (url.pathname === "/finance/202309/statements") {
+      assert.ok(Number(url.searchParams.get("statement_time_ge")) * 1000 < older.getTime());
+      return reply({ statements: [], total_count: 0 });
+    }
+    throw new Error("Historical statement must not be retired by an incremental run");
+  });
+  const result = await syncTikTokSettlements();
+  assert.equal(result.supersededStatements, 0);
+  const unchanged = await Settlement.findOne(); assert.equal(unchanged.isCurrent, true); assert.equal(unchanged.calculatedProfitMinor, "1000");
+  // An automatic periodic full read is similarly not permission to retire old rows.
+  await Shop.updateOne({}, { lastFullFinanceSyncAt: older });
+  const periodic = await syncTikTokSettlements();
+  assert.equal(periodic.supersededStatements, 0);
+  assert.equal((await Settlement.findOne()).calculatedProfitMinor, "1000");
 });
 
 test("TikTok dashboard ignores historical manual sales and matches finance overview", async t => {

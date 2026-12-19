@@ -1,0 +1,154 @@
+# RJE SHOP SYSTEM — Production acceptance report
+
+**Date:** 19 December 2026 (Asia/Manila, UTC+08:00)
+**Production:** https://rje-sales-management-system.vercel.app
+**Deployment:** `dpl_EbWjJcNvpMQugf7AkNEJ1itVdVAk`, commit `092e3f3`
+**Acceptance:** The targeted stale-statement correction has committed and matched the authoritative seven-day statement net. Final acceptance remains conditional on recurrence deployment, subsequent cloud sync verification, other historical statement review, and unresolved capital reconciliation.
+
+## 1. Scope and method
+
+The audit used the deployed Vercel project, read-only Atlas queries using the existing authorized database connection, and signed TikTok list/detail requests using the current access token. The workstation's default DNS SRV lookup was refused; public DNS resolution of the Atlas SRV/TXT records allowed authenticated TLS connectivity. Credentials, access tokens, shop IDs, customer details, and transaction identifiers were excluded from this report. No manual jobs, token refresh, webhook registration, historical synchronization, database edits, deployment changes, or hosting-plan changes were initiated during the initial acceptance checks. Existing scheduled cloud jobs continued independently.
+
+The independent TikTok comparison covers the seven completed Philippine business days from 12 December through 18 December inclusive (11 December 16:00 UTC to 18 December 16:00 UTC, exclusive end). Catalog listing was complete, with variant detail sampled on three products. Statement transaction detail was sampled and investigated where differences were found. The stored-data audit covered the entire existing collection for the connected shop, including historical records. Each monetary comparison used integer centavos. The audit observed a live system while its scheduled finance job was processing; timestamps and counts may advance.
+
+## 2. Acceptance summary
+
+| Area | Result | Evidence / remaining condition |
+| --- | --- | --- |
+| Production deployment and authentication | Pass | Production login previously confirmed by owner; `/api/ready` previously returned HTTP 200 and direct authenticated Atlas ping succeeded in this audit. |
+| Daemon deployment | Pass | One ready, alive production instance in Singapore, running `node worker.js`. |
+| Background execution independent of local PC | Pass for observed execution | No local matching Node server/worker process was running. Cloud finance, order and product jobs completed after the Daemon instance started. Continued month-long operation is conditional on hosting quota. |
+| TikTok authorization and current token | Pass | Signed authorized-shop request returned the expected PH shop and matching shop cipher. Product, order and finance calls succeeded. |
+| Token refresh | Historical evidence; cloud refresh pending | The stored last successful refresh is 12 December 15:39:25 UTC; current access token expiry is 19 December 15:39:22 UTC. No forced refresh during read-only verification. |
+| Product catalog | Partial pass | All 176 active source products matched stored active product identities. One sampled variant stock mismatch requires follow-up. |
+| Order synchronization | Pass for seven-day source comparison | All 318 upstream order identities present and no stale timestamps or status differences at the same update timestamp. |
+| Settlement synchronization | Fail financial acceptance | All seven source statements and amounts matched. Five additional local statement records include two nonzero statements that TikTok now reports as empty. |
+| Withdrawals and settlement earnings | Pass for seven-day source comparison | All ten source entries matched amount, type and status. External bank payout confirmation is outside the available evidence. |
+| Profit reconciliation | Fail financial acceptance | Integer arithmetic and unique transaction identities passed, but obsolete statement records overstate confirmed totals and hundreds of statements remain unconfirmed. |
+| Daemon resource measurements | Partial | Requested memory 2 GiB. Vercel's instance usage metrics returned unavailable; job runtime and heap telemetry were available in MongoDB. |
+| Continuous hosting and cost | Conditional | The team is on Hobby, with a finite Daemon memory/CPU quota; commercial use requires a suitable paid plan. |
+
+## 3. Daemon, scheduled jobs and runtime performance
+
+- Daemon `sync-worker`: desired 1, ready 1, alive 1, `sin1` Singapore. Current instance started at 06:55:58 UTC, image matches production deployment, command is `docker-entrypoint.sh node worker.js`, memory request 2,048 MiB, termination grace 30 seconds. No scaling override was reported.
+- Local process inspection found zero Node processes matching `worker.js` or `server.js`. The cloud instance resumed a previously interrupted finance job at 06:56:05 UTC, queued orders at 06:56:20 and products at 06:56:35, and renewed the finance job lease. Between read-only snapshots the finance job advanced from 277 statements / 1,353 records to 397 statements / 2,953 records and completed at 07:09:15 UTC. The order and product jobs completed at 07:09:23 and 07:09:24 UTC. This proves execution outside the local workstation.
+- Existing logs show 2,822 lifetime synchronization jobs at the first snapshot, with 2,768 completed, 51 failed and three active/queued. This includes jobs from before the Vercel deployment and cannot all be attributed to the Daemon.
+
+| Job | Completed | Failed | Active/queued at first snapshot | Recent completed durations |
+| --- | ---: | ---: | ---: | --- |
+| Products | 785 | 7 | 1 | 0.7–1.5 seconds for incremental runs with no changed variants |
+| Orders | 1,773 | 26 | 1 | 5.7–7.7 seconds, 6 API calls per run and about 160 orders processed |
+| Finance | 210 | 18 | 1 | 13.8, 15.8, 17.5 and 35.9 minutes in selected historical runs |
+
+The three observed cloud jobs completed successfully:
+
+| Job | Completion (UTC) | Runtime | API requests | Database records | Processed |
+| --- | --- | ---: | ---: | ---: | --- |
+| Finance | 07:09:15 | 789.848 s | 3,665 | 3,240 | 436 statements; 3,634 records |
+| Orders | 07:09:23 | 5.571 s | 6 | 92 | 163 orders |
+| Products | 07:09:24 | 0.888 s | 2 | 0 | 0 changed variants |
+
+The resulting order and product checkpoints continued updating after this initial queue drained. No local server was required. The finance job queued at 06:56 delayed the other jobs for approximately 13 minutes, longer than the five-minute order schedule. At the follow-up inspection the same instance was still ready/alive, with an unchanged start time and last health check at 07:11:53 UTC; local server/worker process count remained zero.
+
+Finance is the throughput bottleneck. Selected completed runs recorded 3,657–4,005 API requests, 443–877 database batches and approximately 25–48 MiB heap increase. Heap delta is application telemetry, not peak container RSS or billed memory. A finance job is processed serially in the shared synchronization queue, delaying order/product jobs. The latest finance log also contained old `running` records from interrupted runs; they should be labeled interrupted or abandoned via a separate approved maintenance operation.
+
+Production function invocations, sampled from the latest 30-minute window: 212 records, 203 HTTP 200, one 204, one 400, three 401, three 403 and one 503. Average elapsed time 1,596 ms, p95 6,372 ms, max 9,582 ms. Average active CPU 33.8 ms, p95 70 ms, max 540 ms. Average peak memory 236.3 MB, p95 245 MB, max 255 MB. These metrics describe HTTP functions, whereas Daemon instance CPU and memory telemetry was unavailable in the CLI. Vercel runtime error groups in the last hour reported 188 Mongoose deprecated `new` option warnings and one redacted `Database unavailable` event; the Daemon-filtered 30-minute log query returned no entries. Database job progress provides independent execution evidence; absence of log entries cannot establish absence of errors.
+
+Token scope includes product, order, finance, authorization and customer service permissions. Current access token was decrypted in process memory and successfully used for read-only calls; no token values were exposed. A historical refresh timestamp establishes prior refresh behavior, while a refresh performed by this specific production Daemon must be observed at the next natural expiry or explicitly authorized.
+
+## 4. Stored financial and identity audit
+
+Snapshot: 262 product variants (243 active, 19 archived), 3,480 orders, 916 settlement statements, 7,206 finance transactions, 607 earnings records, 0 recorded webhook events. All five identity collections had their intended compound unique index and zero duplicate identity groups or excess rows.
+
+| Stored market data | Count |
+| --- | ---: |
+| Reconciled / awaiting reconciliation statements | 584 / 332 |
+| Current / superseded finance transactions | 5,153 / 2,053 |
+| Current reconciled / awaiting-cost transactions | 3,904 / 1,249 |
+| Successful SETTLE / successful WITHDRAW / failed WITHDRAW | 434 / 171 / 2 |
+| SETTLE reconciliation: reconciled / awaiting cost / ambiguous / awaiting transactions | 3 / 330 / 100 / 1 |
+
+Stored all-history PHP totals at the first snapshot:
+
+| Metric | Amount |
+| --- | ---: |
+| Net settlement (all statement rows) | ₱2,235,119.04 |
+| Known capital recorded | ₱1,164,522.54 |
+| Stored confirmed profit | ₱265,082.07 |
+| Unreconciled amount | ₱777,643.69 |
+| Successful SETTLE earnings | ₱1,603,093.16 |
+| Successful WITHDRAW earnings | ₱1,603,093.16 |
+| Failed withdrawals (reported amount) | ₱4,000.00 |
+
+These are database-reported amounts. In particular the stored all-history net and profit are subject to the stale-record issue below. Matching all-history SETTLE and WITHDRAW amounts do not independently establish receipt of funds in a bank account.
+
+The internal audit found zero inconsistencies in transaction counts against statement rows, transaction sums versus statement net, known capital sums, confirmed profit arithmetic (`net − capital`), confirmed margin basis points, original stored source amounts, missing-cost profit suppression, orphan current transactions, linked reconciled earnings, or repeat successful SETTLE links. This confirms internal consistency of stored data at the snapshot; source reconciliation is a separate check, revealing stale business records despite sound arithmetic and unique indexes.
+
+## 5. Independent comparison against TikTok Shop
+
+The primary signed API comparison used 16 read requests, with complete pagination for the selected catalog and seven-day lists. Additional statement detail reads were used to explain discrepancies.
+
+| Data | TikTok | Atlas | Difference |
+| --- | ---: | ---: | --- |
+| Active product identities | 176 | 176 | 0 missing, 0 extra; active variants 243 stored; three sample variants matched identity/price/status, one stock difference |
+| Orders updated within seven-day window | 318 | 318 matched | 0 missing, 0 stale, 0 same-timestamp status mismatch |
+| Statements in source window | 7 | 7 matched; 12 total stored in window | 0 source statements missing, 5 extra stored |
+| Net total across seven matching source statements | ₱63,930.96 | ₱63,930.96 | ₱0.00 across matched IDs |
+| Successful SETTLE earnings | 7 / ₱63,930.96 | 7 / ₱63,930.96 | ₱0.00 |
+| Successful WITHDRAW earnings | 3 / ₱50,659.67 | 3 / ₱50,659.67 | ₱0.00 |
+| Source detail transactions sampled (three statements) | 52 | 49 current | 3 missing source transaction identities (zero settlement amount); all matched amounts agree |
+
+### High-priority financial finding: stale statement identities
+
+Two of the five local-only statement records are still reconciled with nonzero amounts. Direct TikTok detail reads for these old statement IDs returned an empty transaction list and a zero total. The current source statements for those same dates contain the same settlement amounts, and overlapping order/type/revenue/settlement rows support the conclusion that the old provider statements were superseded. The other three local-only statements have zero net amount and zero current transactions; their source details also returned zero. Retain historical audit records even when they become economically obsolete.
+
+| Statement date | Obsolete local net | Obsolete local capital | Obsolete local confirmed profit | Old/current source transaction overlap |
+| --- | ---: | ---: | ---: | --- |
+| 12 December | ₱9,848.89 | ₱7,974.00 | ₱1,874.89 | 16 of 17 rows match current source order/type/revenue/amount; matched net equals full old statement |
+| 13 December | ₱5,003.06 | ₱4,014.00 | ₱989.06 | 10 of 13 rows match current source order/type/revenue/amount; matching amounts include offsetting adjustments |
+| **Total** | **₱14,851.95** | **₱11,988.00** | **₱2,863.95** | 30 old current transaction rows in scope |
+
+The seven-day Atlas statement net is ₱78,782.91 compared with TikTok's ₱63,930.96. The identified obsolete pair explains the full ₱14,851.95 difference. Stored confirmed profit across the window was ₱9,340.87; removing the obsolete pair's ₱2,863.95 would leave ₱6,476.92 before any remaining missing-cost or zero-amount transaction reconciliation. The three missing zero-settlement transaction identities were absent from Atlas even when looking for superseded rows or another statement. Although their settlement amounts are zero, their order/revenue and capital treatment must still be assessed before confirming final profit.
+
+**Post-job verification at approximately 07:11 UTC:** the existing Daemon's completed finance run naturally imported all three missing source rows. The latest sampled statement now had 12 of 12 current transactions, with zero missing identities; no manual operation was needed. The two reconciled stale records remain, with the same ₱14,851.95 net and ₱2,863.95 confirmed profit impact. The latest seven-day stored confirmed profit increased to ₱12,672.41 after regular reconciliation, so excluding the obsolete pair would yield ₱9,808.46 before any further source/cost corrections. The seven-day statement net remained ₱78,782.91. The completed incremental product job still left one sampled stock discrepancy (TikTok 9, stored 10, last local variant sync at 00:47:07 UTC). This requires catalog freshness investigation; no inventory adjustment was made.
+
+**Financial acceptance remains blocked.** Existing unique indexes prevent duplicate identity keys but cannot prevent two distinct provider statement IDs from representing the same economic payout. The current code refreshes discovered statements and older unresolved records; reconciled statements that disappear from the source list may not be revisited, explaining the observed stale rows. The audit introduced no data changes.
+
+## 6. Hosting cost and operational continuity
+
+The project is currently on Vercel Hobby. The last seven-day CLI usage report (12–19 December) showed 140 CDN requests, 63 function invocations, 0.05 GB-hours of function-provisioned memory, and less than 0.01 CPU-hours and GB of transfer. These counters are the function/CDN billing category; the Daemon instance metric response was unavailable, so actual Daemon consumption or current quota remaining cannot be inferred from them.
+
+Vercel's Daemon beta Hobby quota is 420 GB-hours of provisioned memory and five active CPU-hours per team/month. At the configured 2 GiB, continuous uptime consumes 48 GB-hours per day, reaching the memory quota after 8.75 days from zero usage. The 30-day projected memory consumption is 1,440 GB-hours. A 1 GiB instance would consume 720 GB-hours over 30 days, still above the Hobby quota. Reaching either quota stops Daemons until the next UTC month or an upgrade. Hobby is limited to personal/non-commercial usage; this operational commerce use warrants an appropriate commercial plan. [Daemon pricing and quotas](https://vercel.com/docs/daemons/limits) · [Vercel plan pricing](https://vercel.com/pricing)
+
+Illustrative Pro monthly budget for Singapore, using documented rates of $0.0133/GB-hour memory and $0.160/CPU-hour. At 2 GiB for 30 days, memory is about **$19.15** in metered usage. At 1 GiB, memory would be **$9.58**. CPU costs an additional $0.16 per measured active CPU-hour. Pro's standard $20/month platform fee includes a $20 usage credit; at 2 GiB and 20 active CPU-hours, modeled metered compute is $22.35, so an estimated total before other usage, additional seats, taxes or separate charges is approximately $22.35 if credit applies. Actual Daemon measurements are required for a reliable forecast. Reducing memory requires measuring representative finance imports first. [Singapore Fluid Compute pricing](https://vercel.com/docs/functions/usage-and-pricing) · [Pro pricing and usage credit](https://vercel.com/pricing)
+
+## 7. Recommendations and follow-up acceptance gates
+
+| Priority | Recommendation | Acceptance evidence |
+| --- | --- | --- |
+| P0 | Correct the two verified obsolete statement identities with a targeted, owner-approved operation. Capture an affected-record backup, obtain existing finance lease, re-read source details immediately before applying correction, preserve corrected-away rows as inactive, recalculate affected statements and linked earnings, and verify resulting net/profit against the source. | Exact statement-level comparison and post-repair zero discrepancy; no deletion or full historical import required for this targeted correction. |
+| P0 | Add a statement discovery reconciliation path for missing previously reconciled IDs, using complete provider coverage and confirmed detail responses before marking source corrections. Keep unresolved/ambiguous states until verified. | Regression tests for replaced provider IDs, zero-transaction statements, reassigned transactions and partial page failures; bounded incremental deployment review. |
+| P0 | Choose a commercial hosting plan and monitor Daemon quota, spend and liveness. | Proven operation across billing cycle, usage alarms, explicit budget and owner choice. |
+| P1 | Investigate the persistent sampled stock discrepancy after completed incremental sync, including whether upstream inventory changes advance product update timestamps. The existing finance run resolved the sampled missing transaction IDs. | All authoritative current records represented, inventory within sync SLA, no inaccurate profit. |
+| P1 | Observe one complete natural token refresh in the production Daemon, or approve a controlled refresh after active jobs end. | New `lastRefreshedAt` and expiry, successful signed read using new token, no reauthorization or concurrent refresh failure. |
+| P1 | Reduce repeated historical reconciliation and head-of-line blocking between settlement, product and order jobs. Queue priorities or independent workers should be evaluated with rate limits and shop leases; keep checkpoint, idempotency and historical cost semantics. | Freshness and p95 runtime targets for each job type, predictable API budget, interruption recovery. |
+| P1 | Add Daemon heartbeat/status telemetry (safe process health, rolling job duration, queue age, upstream errors, lease lag), liveness probe and graceful SIGTERM draining. Review older orphaned running sync logs and deprecated Mongoose options. | Reliable health and measured CPU/RSS, clean restart recovery with valid leases, categorized logs. |
+| P1 | Keep incomplete capital costs and ambiguous earnings visible; reconcile with source and approved historical cost data. | Every reported confirmed profit has complete source/COGS evidence; 332 unresolved statements and 100 ambiguous SETTLE entries reviewed. |
+| P2 | Validate actual signed TikTok webhook deliveries with provider configuration approved separately; no events are currently stored and automatic registration is disabled. | Signed event arrival and idempotent handling, plus routine polling fallback. |
+| P2 | Complete historical credential rotation and Atlas backup/restore rehearsal from security audit. | Least-privilege production roles, verified backup restoration, preservation/migration of encryption key. |
+
+Production acceptance of financial totals requires the outstanding source discrepancies to be resolved. Token refresh testing, targeted production repair, full historical synchronization, hosting upgrades, and worker changes require separate authorization before execution.
+
+## 8. Reconciliation dry run and stabilization update
+
+At 07:48 UTC the exact two obsolete identities were independently reverified against complete, explicit empty-zero TikTok details. An encrypted local backup of the two statements, 30 transactions and two earnings was created and its integrity and decryptability verified. The scope and exact record manifest, seven-day/all-history financial projections, and product margin changes are included in the [targeted reconciliation dry run](FINANCIAL-RECONCILIATION-DRY-RUN-2026-12-19.md). The expected seven-day net settlement is ₱63,930.96; the approved-scope delta would be −₱14,851.95 net, −₱11,988.00 recorded capital and −₱2,863.95 confirmed profit. Two ambiguous earnings would be reconciled to their unique replacement statement, and 20 product margins change across 22 recomputed variant metrics. These remain read-only projections pending final approval.
+
+The local prevention implementation uses atomic supersession and a preserved historical snapshot only after a covered statement list omits the prior identity and the source detail confirms zero and no transactions. It excludes inactive statements in dashboard, finance, pricing and product aggregates, guards against partial lists and invalid detail, and supports reinstatement on an authoritative complete republished statement. All 229 isolated backend tests passed, including replica-set rollback, idempotence, replacement and re-publication tests. Nothing has been deployed as part of this dry-run phase.
+
+The latest targeted stock read confirmed SKU suffix `349579` is 9 at TikTok and 10 in Atlas. The product's last upstream change timestamp still reads 6 December, and one unit was ordered after the last local variant sync. The Daemon was still ready at 07:53 UTC, with the same instance start time; actual instance usage metrics remained unavailable. The active token continued to work, but the production Daemon's next natural refresh has yet to occur (access expiry 15:39 UTC). No forced refresh was executed.
+
+## 9. Approved production targeted correction
+
+At 12:09 UTC, after the routine finance synchronization finished and no conflicting job remained active, all 34 exact approved record documents were revalidated against the authenticated encrypted dry-run backup and live signed TikTok responses. A new encrypted prewrite backup was verified, then a single majority-write Atlas transaction retired two approved statements, marked 30 approved historical finance rows inactive, and reconciled two affected earnings. The transaction verified the exact ₱14,851.95 net, ₱11,988.00 capital and ₱2,863.95 confirmed-profit correction, along with all 22 approved product metric deltas, before commit. No unrelated financial records or product/inventory data were modified by the repair. Actual seven-day totals now match TikTok net settlement: ₱63,930.96, recorded capital ₱51,802.50, confirmed profit ₱9,808.46, and confirmed margin 18.25%. The ₱2,320.00 difference from net less all recorded capital belongs to unconfirmed net ₱10,206.00 minus known capital ₱7,886.00; it is excluded from confirmed profit. The margin denominator is reconciled net settlement ₱53,724.96. Full before/after totals, backup and rollback procedure are in the [reconciliation report](FINANCIAL-RECONCILIATION-DRY-RUN-2026-12-19.md).
+
+The pre-deployment audit also found 149 additional omitted historical candidates due to the widened earnings lookback; 12 sampled candidates were explicitly empty and zero-value. These were outside the current incremental correction window, and none were modified. The tested recurrence fix now confines automatic retirement to the normal checkpoint-overlap window or an explicit non-full date range. Source listing may still be widened for earnings reconciliation, but historical corrections outside the requested range require separate review. The full backend suite passed all 230 tests, including the added historical-scope safeguard; six frontend unit tests and the production Vite build passed. No full historical synchronization was initiated.

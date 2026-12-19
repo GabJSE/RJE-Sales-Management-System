@@ -9,7 +9,7 @@ export function summarizeProductSettlements(products, orders, transactions) {
   return new Map(products.map(product => {
     let settlement = 0n; let profit = 0n; let units = 0; let count = 0;
     for (const transaction of transactions) {
-      if (transaction.transactionType !== "ORDER" || transaction.reconciliationStatus !== "reconciled" || transaction.profitMinor == null || transaction.currency !== product.currency) continue;
+      if (transaction.isCurrent === false || transaction.transactionType !== "ORDER" || transaction.reconciliationStatus !== "reconciled" || transaction.profitMinor == null || transaction.currency !== product.currency) continue;
       const order = byOrder.get(transaction.tiktokOrderId);
       if (!order?.lines?.length || !order.lines.every(line => line.skuId === product.tiktokSkuId && line.productId === product.tiktokProductId)) continue;
       // Refunds and adjustments do not represent a final selling price per unit.
@@ -37,7 +37,7 @@ export function productMetricsPipeline(shopId, products, { from, to } = {}) {
     // A plain indexed equality join lets Mongo use its optimized lookup execution.
     { $lookup: { from: FinanceTransaction.collection.name, localField: "orderId", foreignField: "tiktokOrderId", as: "transaction" } },
     { $unwind: "$transaction" },
-    { $lookup: { from: Settlement.collection.name, let: { statementId: "$transaction.statementId" }, pipeline: [{ $match: { shopId, reconciliationStatus: "reconciled", $expr: { $eq: ["$statementId", "$$statementId"] } } }, { $project: { _id: 1 } }], as: "confirmedStatement" } },
+    { $lookup: { from: Settlement.collection.name, let: { statementId: "$transaction.statementId" }, pipeline: [{ $match: { shopId, isCurrent: { $ne: false }, reconciliationStatus: "reconciled", $expr: { $eq: ["$statementId", "$$statementId"] } } }, { $project: { _id: 1 } }], as: "confirmedStatement" } },
     { $match: { "confirmedStatement.0": { $exists: true } } },
     { $match: {
       "transaction.shopId": shopId, "transaction.isCurrent": { $ne: false }, "transaction.transactionType": "ORDER", "transaction.reconciliationStatus": "reconciled", "transaction.profitMinor": { $ne: null },

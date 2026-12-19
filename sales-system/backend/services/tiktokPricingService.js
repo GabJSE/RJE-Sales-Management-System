@@ -33,7 +33,7 @@ export async function pricingHistories(shopId, products) {
   const orders=await Order.aggregate([
     {$match:{shopId,"lines.skuId":{$in:products.map(row=>row.tiktokSkuId)}}},
     {$sort:{createdAtTikTok:-1}},{$limit:2000},
-    {$lookup:{from:Transaction.collection.name,let:{orderId:"$orderId"},pipeline:[{$match:{shopId,isCurrent:{$ne:false},$expr:{$eq:["$tiktokOrderId","$$orderId"]}}},{$lookup:{from:Settlement.collection.name,let:{statementId:"$statementId"},pipeline:[{$match:{shopId,reconciliationStatus:"reconciled",$expr:{$eq:["$statementId","$$statementId"]}}},{$project:{_id:1}}],as:"statements"}},{$set:{confirmed:{$gt:[{$size:"$statements"},0]}}},{$project:{transactionType:1,currency:1,profitMinor:1,reconciliationStatus:1,settlementMinor:1,revenueMinor:1,refundMinor:1,adjustmentMinor:1,confirmed:1}}],as:"transactions"}},
+    {$lookup:{from:Transaction.collection.name,let:{orderId:"$orderId"},pipeline:[{$match:{shopId,isCurrent:{$ne:false},$expr:{$eq:["$tiktokOrderId","$$orderId"]}}},{$lookup:{from:Settlement.collection.name,let:{statementId:"$statementId"},pipeline:[{$match:{shopId,isCurrent:{$ne:false},reconciliationStatus:"reconciled",$expr:{$eq:["$statementId","$$statementId"]}}},{$project:{_id:1}}],as:"statements"}},{$set:{confirmed:{$gt:[{$size:"$statements"},0]}}},{$project:{transactionType:1,currency:1,profitMinor:1,reconciliationStatus:1,settlementMinor:1,revenueMinor:1,refundMinor:1,adjustmentMinor:1,confirmed:1}}],as:"transactions"}},
     {$project:{lines:1,currency:1,status:1,cancelledAtTikTok:1,isSampleOrder:1,transactions:1}},
   ]).allowDiskUse(true);
   return pricingHistorySamples(products,orders);
