@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import RevokedAuthToken from "../models/RevokedAuthToken.js";
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
+import { sessionToken } from "./session.js";
 
 const getSecret = () => {
   if (!process.env.JWT_SECRET) throw new Error("JWT_SECRET is not configured.");
@@ -13,8 +14,9 @@ export const signToken = (user) => jwt.sign({ sub: user._id.toString(), version:
 export const authenticate = async (req, res, next) => {
   try {
     const header = req.headers.authorization;
-    if (!header?.startsWith("Bearer ")) return res.status(401).json({ message: "Authentication is required." });
-    const token = header.slice(7); const payload = jwt.verify(token, getSecret(), { algorithms: ["HS256"] });
+    const token = header?.startsWith("Bearer ") ? header.slice(7) : sessionToken(req);
+    if (!token) return res.status(401).json({ message: "Authentication is required." });
+    const payload = jwt.verify(token, getSecret(), { algorithms: ["HS256"] });
     if (await RevokedAuthToken.exists({ digest: crypto.createHash("sha256").update(token).digest("hex") })) return res.status(401).json({ message: "Your authentication session is invalid or expired." });
     const user = await User.findById(payload.sub);
     if (!user || !user.isActive) return res.status(401).json({ message: "Your account is inactive or no longer exists." });

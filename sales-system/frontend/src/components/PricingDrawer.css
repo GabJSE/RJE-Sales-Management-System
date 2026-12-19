@@ -26,9 +26,12 @@
 .product-catalog .pc-table th:nth-child(6) { width: 10%; }
 .product-catalog .pc-table th:nth-child(7) { width: 18%; }
 .product-catalog .pc-table th:last-child { width: 8%; }
-@media (min-width: 701px) { .product-catalog .pc-table { min-width: 1040px; } }
-@media (max-width: 700px) {
+@media (min-width: 761px) { .product-catalog .pc-table { min-width: 1040px; } }
+@media (max-width: 760px) {
+  .product-catalog .pc-table, .product-catalog .pc-table tbody { min-width: 0; width: 100%; }
+  .product-catalog .pc-table tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pc-table td { max-width: 100%; overflow-wrap: anywhere; }
   .pc-table td[data-label="Suggested Price"] { grid-column: 1 / -1; display: block; }
-  .pc-pricing-action { min-height: 44px; }
+  .pc-pricing-action { min-height: 44px; white-space: normal; }
   .pricing-input-grid { grid-template-columns: 1fr; }
 }

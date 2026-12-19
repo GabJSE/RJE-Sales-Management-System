@@ -26,6 +26,8 @@ const tikTokShopSchema = new mongoose.Schema(
     scopes: { type: [String], default: [] },
     connectedAt: { type: Date },
     lastRefreshedAt: { type: Date },
+    tokenRefreshOwner: { type: String, select: false },
+    tokenRefreshLeaseUntil: { type: Date, select: false },
     disconnectedAt: { type: Date },
     status: { type: String, enum: ["connected", "disconnected"], default: "disconnected" },
   },

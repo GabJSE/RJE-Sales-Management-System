@@ -217,9 +217,9 @@ export async function importStatement(shop, statementId, financeByOrder, { summa
   } while (token);
   if (root?.total_count != null && (!Number.isSafeInteger(Number(root.total_count)) || Number(root.total_count) !== imported.size)) throw failure("TikTok returned an incomplete statement transaction set.");
   const orderCounts = new Map();
-  for (const row of imported.values()) if (row.transactionType === "ORDER") orderCounts.set(row.tiktokOrderId, (orderCounts.get(row.tiktokOrderId) || 0) + 1);
+  for (const row of imported.values()) if (row.transactionType === "ORDER" && BigInt(row.revenueMinor) !== 0n) orderCounts.set(row.tiktokOrderId, (orderCounts.get(row.tiktokOrderId) || 0) + 1);
   const ambiguousCosts = [];
-  for (const row of imported.values()) if (row.transactionType === "ORDER" && orderCounts.get(row.tiktokOrderId) > 1) {
+  for (const row of imported.values()) if (row.transactionType === "ORDER" && BigInt(row.revenueMinor) !== 0n && orderCounts.get(row.tiktokOrderId) > 1) {
     // SKU finance is keyed by statement, not transaction: reusing it would charge COGS twice.
     row.capitalCostKnown = false; row.capitalCostMinor = undefined; row.profitMinor = undefined;
     if (row.reconciliationStatus !== "awaiting_order") row.reconciliationStatus = "awaiting_cost";

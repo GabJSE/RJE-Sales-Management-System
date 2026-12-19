@@ -1,0 +1,11 @@
+{
+  "name": "rje-shop-system",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": {
+    "build": "npm --prefix frontend run build",
+    "test": "npm --prefix backend run test && npm --prefix frontend run test",
+    "worker": "npm --prefix backend run worker"
+  }
+}

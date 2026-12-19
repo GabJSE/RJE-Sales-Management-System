@@ -6,8 +6,8 @@ export const request = async (url, options = {}) => {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(resolveApiUrl(url), { ...options, headers });
-  const data = response.status === 204 ? null : await response.json();
+  const response = await fetch(resolveApiUrl(url), { credentials: "include", ...options, headers });
+  const data = response.status === 204 ? null : await response.json().catch(() => null);
   if (response.status === 401) {
     localStorage.removeItem("rje_auth_token");
     localStorage.removeItem("rje_auth_user");

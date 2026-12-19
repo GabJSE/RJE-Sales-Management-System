@@ -64,7 +64,7 @@ export const disconnect = async (_req, res, next) => {
       { key: "singleton" },
       {
         $set: { status: "disconnected", disconnectedAt: new Date() },
-        $unset: { accessToken: 1, refreshToken: 1 },
+        $unset: { accessToken: 1, refreshToken: 1, tokenRefreshOwner: 1, tokenRefreshLeaseUntil: 1 },
       }
     );
     res.json({ message: "TikTok Shop disconnected successfully." });

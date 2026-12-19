@@ -2,15 +2,24 @@ import { test, expect } from "@playwright/test";
 const settings = { _id: "fixture-settings", businessName: "Test Shop", address: "", email: "", contactNumber: "", currency: "PHP", dateFormat: "DD/MM/YYYY", timezone: "Asia/Manila", defaultDashboardPeriod: "month", lowStockThreshold: 5, enableLowStockAlerts: true };
 const user = { _id: "fixture-user", name: "Test Admin", role: "admin", email: "admin@example.test" };
 const product = { _id: "fixture-product", title: "Test Helmet", sellerSku: "HELMET-1", status: "ACTIVE", stock: 3, capitalCost: 200, currency: "PHP", price: 450, variations: [] };
-const earning = { _id: "fixture-earning", transactionId: "3748821283448915211", transactionDate: "2026-11-01T02:00:00Z", amount: 9360.29, type: "SETTLE", status: "SUCCESS", reconciliationStatus: "unmatched" };
+const earning = { _id: "fixture-earning", transactionId: "3748821283448915211", transactionDate: "2026-11-01T02:00:00Z", amount: 9360.29, type: "WITHDRAW", status: "SUCCESS", reconciliationStatus: "unmatched" };
 const statement = { _id: "fixture-statement", statementId: "TEST-STATEMENT", settlementDate: "2026-11-01T02:00:00Z", netSettlement: 500, totalCapitalCost: 300, calculatedProfit: 200, orderCount: 1, reconciliationStatus: "reconciled", sourceTotals: { paymentStatus: "PAID" } };
 async function fixtures(page, authenticated = true) {
   await page.addInitScript(({ authenticated, user }) => { if (authenticated) { localStorage.setItem("rje_auth_token", "fixture-token"); localStorage.setItem("rje_auth_user", JSON.stringify(user)); } }, { authenticated, user });
   await page.route("**/api/**", route => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() !== "GET") return route.fulfill({ status: 405, json: { message: "Read-only fixture: mutations disabled" } });
+    if (path === "/api/auth/me" && !authenticated) return route.fulfill({ status: 401, json: { message: "Authentication required" } });
     const data = path === "/api/auth/me" ? user : path === "/api/settings" ? settings
-      : path === "/api/dashboard" ? { trend: [{ date: "2026-10-31", totalRevenue: 700, netProfit: 150 }, { date: "2026-11-01", totalRevenue: 1000, netProfit: 300 }] }
+      : path === "/api/dashboard" ? {
+        kpis: { revenue: { value: 1700, change: 12 }, profit: { value: 450, change: -3.5 }, orders: { value: 12, change: 8 }, margin: { value: 26.47, change: 2.1 } },
+        trend: [{ date: "2026-10-31", totalRevenue: 700, netProfit: 150 }, { date: "2026-11-01", totalRevenue: 1000, netProfit: 300 }],
+        orders: { byStatus: [{ status: "COMPLETED", count: 8 }, { status: "IN_TRANSIT", count: 3 }, { status: "CANCELLED", count: 1 }] },
+        inventory: { totalProducts: 18, totalStock: 137, lowStockCount: 3, outOfStockCount: 1, missingCostCount: 2 },
+        finance: { statementCount: 5, reconciledCount: 4, unreconciledCount: 1, reconciledNetSettlement: 1500, fees: -180, refunds: -40, confirmedProfit: 450 },
+        topProducts: [{ productId: "fixture-product", productName: "Test Helmet with an extended product name", sku: "HELMET-1", channel: "TikTok", units: 4, revenue: 1800, profit: null }],
+        recentTransactions: [{ id: "fixture-order", reference: "587699894225176482", date: "2026-11-01T02:00:00Z", channel: "TikTok", amount: 450, status: "COMPLETED", path: "/tiktok/orders" }],
+      }
       : path === "/api/tiktok/finance/earnings" ? { earnings: [earning], total: 9360.29 }
       : path === "/api/tiktok/finance/earnings/fixture-earning" ? { earning, settlements: [] }
       : path === "/api/tiktok/finance/settlements" ? { settlements: [statement] }
@@ -19,27 +28,30 @@ async function fixtures(page, authenticated = true) {
       : path === "/api/tiktok/products" ? { products: [product], page: 1, pages: 1, total: 1 }
       : path === "/api/tiktok/orders" ? { orders: [], statuses: [], pages: 1, total: 0 }
       : path === "/api/tiktok/reviews" ? { reviews: [], pages: 1, total: 0 }
+      : path === "/api/tiktok/customer-service/status" ? { scope: "granted", readVerifiedAt: "2026-11-02T02:00:00Z", settings: { enabled: false, faqs: [] } }
+      : path === "/api/tiktok/customer-service/conversations" ? { items: [] }
       : path === "/api/tiktok/sync/jobs" ? { jobs: [] }
       : path === "/api/backups" ? { status: "No backup", collections: [], history: [], instructions: { backup: "Fixture instructions", restore: "Fixture instructions" } }
       : path === "/api/users" ? [user] : { logs: [], earnings: [], settlements: [], backups: [], collections: [] };
     return route.fulfill({ json: data });
   });
 }
-for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"]) {
+for (const width of [1440, 1024, 768, 650, 375]) for (const theme of ["light", "dark"]) {
   test(`${theme} pages and drawers at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 950 }); await page.addInitScript(value => localStorage.setItem("rje-appearance", value), theme); await fixtures(page);
     const errors = []; page.on("pageerror", error => { errors.push(error.message); console.error(page.url(), error.message); });
-    for (const path of ["/dashboard", "/tiktok/orders", "/tiktok/products", "/tiktok/settlements", "/reports", "/settings", "/tiktok/reviews", "/users", "/backup"]) {
+    for (const path of ["/dashboard", "/tiktok/orders", "/tiktok/products", "/tiktok/settlements", "/reports", "/settings", "/tiktok/reviews", "/tiktok/customer-service", "/users", "/backup", "/products", "/settings/tiktok"]) {
       await page.goto(path);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(page.locator("h1").first()).toBeVisible();
+      await expect(page.getByRole("searchbox", { name: "Search workspace pages" })).toBeVisible();
       await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready);
-      await expect(page.locator("body")).toHaveCSS("background-color", theme === "dark" ? "rgb(11, 18, 32)" : "rgb(245, 247, 251)");
+      await expect(page.locator("body")).toHaveCSS("background-color", theme === "dark" ? "rgb(12, 32, 31)" : "rgb(231, 243, 241)");
       expect(await page.evaluate(() => document.fonts.check('14px "Inter Variable"'))).toBe(true);
       const display = await page.evaluate(() => ({ overflow: document.documentElement.scrollWidth > innerWidth, background: getComputedStyle(document.body).backgroundColor, font: getComputedStyle(document.body).fontFamily }));
       expect(display.overflow, path).toBe(false); expect(display.font).toContain("Inter Variable");
-      expect(display.background).toBe(theme === "dark" ? "rgb(11, 18, 32)" : "rgb(245, 247, 251)");
+      expect(display.background).toBe(theme === "dark" ? "rgb(12, 32, 31)" : "rgb(231, 243, 241)");
       if (["/dashboard", "/tiktok/products", "/tiktok/settlements", "/settings"].includes(path)) await page.screenshot({ path: `test-results/${theme}-${width}-${path.split("/").at(-1)}.png`, fullPage: true });
       if (theme === "dark") {
         const bright = await page.evaluate(() => [...document.querySelectorAll('main *, aside *')].filter(element => {
@@ -50,24 +62,34 @@ for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"]) {
         expect(bright, path).toEqual([]);
       }
       if (path === "/tiktok/products") {
+        if (width <= 760) {
+          const bounds = await page.locator(".pc-table tbody tr").first().boundingBox();
+          for (const label of ["Stock", "Confirmed Margin", "Suggested Price"]) {
+            const cell = page.locator(`.pc-table td[data-label="${label}"]`).first();
+            await expect(cell).toBeVisible();
+            const cellBounds = await cell.boundingBox();
+            expect(cellBounds.x + cellBounds.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1);
+          }
+          expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+        }
         await page.getByRole("button", { name: "View Test Helmet, Default variant" }).click();
         await expect(page.getByRole("dialog")).toBeVisible();
-        await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(23, 32, 51)" : "rgb(255, 255, 255)");
+        await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(22, 45, 43)" : "rgb(255, 255, 255)");
         const bg = await page.getByRole("dialog").evaluate(el => getComputedStyle(el).backgroundColor);
-        expect(bg).toBe(theme === "dark" ? "rgb(23, 32, 51)" : "rgb(255, 255, 255)");
+        expect(bg).toBe(theme === "dark" ? "rgb(22, 45, 43)" : "rgb(255, 255, 255)");
         await page.keyboard.press("Escape");
       }
       if (path === "/settings") {
         await expect(page.locator(".appearance-card .theme-switch")).toHaveAttribute("aria-checked", theme === "dark" ? "true" : "false");
         await page.getByLabel("Business name", { exact: true }).fill("Unsaved fixture draft");
         await page.getByRole("tab", { name: "Security", exact: true }).click();
-        await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(23, 32, 51)" : "rgb(255, 255, 255)");
+        await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(22, 45, 43)" : "rgb(255, 255, 255)");
         await page.getByRole("button", { name: "Discard Changes", exact: true }).click();
         for (const name of ["TikTok Shop Integration", "Security"]) await page.getByRole("tab", { name, exact: true }).click();
       }
       if (path === "/dashboard") {
         await page.locator(".drf-trigger").click();
-        await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(23, 32, 51)" : "rgb(255, 255, 255)");
+        await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(22, 45, 43)" : "rgb(255, 255, 255)");
         const bounds = await page.getByRole("dialog").boundingBox();
         expect(bounds.x).toBeGreaterThanOrEqual(0); expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
         await page.keyboard.press("Escape");
@@ -76,7 +98,7 @@ for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"]) {
         for (const index of [0, 1]) {
           await page.getByRole("button", { name: "View Details", exact: true }).nth(index).click();
           await expect(page.getByRole("dialog")).toBeVisible();
-          await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(23, 32, 51)" : "rgb(255, 255, 255)");
+          await expect(page.getByRole("dialog")).toHaveCSS("background-color", theme === "dark" ? "rgb(22, 45, 43)" : "rgb(255, 255, 255)");
           await page.keyboard.press("Escape");
         }
       }
@@ -117,7 +139,7 @@ test("sidebar header, scrolling footer and collapse control remain contained", a
 test("initial document sets the saved theme before React executes", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("rje-appearance", "dark"));
   await page.emulateMedia({ colorScheme: "light" });
-  await page.route("**/src/main.jsx", route => route.abort());
+  await page.route(/\/src\/main\.jsx(?:\?.*)?$/, route => route.abort());
   await page.goto("/");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.locator("#root")).toBeEmpty();
@@ -145,7 +167,55 @@ test("login follows system theme; reduced motion disables transitions", async ({
   await fixtures(page, false); await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" }); await page.goto("/");
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  expect(await page.locator(".login-card").evaluate(el => getComputedStyle(el).backgroundColor)).toBe("rgb(23, 32, 51)");
+  expect(await page.locator(".login-card").evaluate(el => getComputedStyle(el).backgroundColor)).toBe("rgb(22, 45, 43)");
   expect(await page.locator("input").first().evaluate(el => getComputedStyle(el).transitionDuration)).toBe("0s");
   await page.getByRole("switch", { name: "Switch to light mode" }).click(); await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
+
+test("mobile navigation opens at the tablet boundary and restores keyboard focus", async ({ page }) => {
+  await page.setViewportSize({ width: 650, height: 630 });
+  await page.addInitScript(() => sessionStorage.setItem("rje_sidebar_collapsed", "1"));
+  await fixtures(page);
+  await page.goto("/dashboard");
+  const menu = page.getByRole("button", { name: "Open navigation menu" });
+  const sidebar = page.locator(".sidebar");
+  await expect(menu).toBeVisible();
+  await expect(sidebar).toBeHidden();
+  await menu.click();
+  await expect(sidebar).toBeVisible();
+  await expect(page.getByRole("button", { name: "Close menu" })).toBeFocused();
+  await expect(sidebar.getByRole("button", { name: "Dashboard", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(sidebar.getByRole("button", { name: "Dashboard", exact: true }).locator("span")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toBeHidden();
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await sidebar.getByRole("button", { name: "TikTok Products", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Product Inventory" })).toBeVisible();
+  await expect(sidebar).toBeHidden();
+});
+
+test("workspace search navigates by keyboard and account settings stay accessible", async ({ page }) => {
+  await fixtures(page);
+  await page.goto("/dashboard");
+  const search = page.getByRole("searchbox", { name: "Search workspace pages" });
+  await search.fill("settlement");
+  await expect(page.getByRole("button", { name: "Settlements & Profit", exact: true }).last()).toBeVisible();
+  await search.press("Enter");
+  await expect(page.getByRole("heading", { name: "Settlements & Profit", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open account settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+});
+
+for (const width of [375, 1440]) for (const theme of ["light", "dark"]) {
+  test(`authentication layout at ${width}px in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 650 });
+    await page.addInitScript(value => localStorage.setItem("rje-appearance", value), theme);
+    await fixtures(page, false);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  });
+}

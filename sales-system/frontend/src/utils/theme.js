@@ -20,7 +20,7 @@ export function createThemeStore(host) {
     snapshot = { preference, resolved };
     host.document.documentElement.dataset.theme = resolved;
     host.document.documentElement.style.colorScheme = resolved;
-    host.document.querySelector('meta[name="theme-color"]')?.setAttribute("content", resolved === "dark" ? "#0B1220" : "#F5F7FB");
+    host.document.querySelector('meta[name="theme-color"]')?.setAttribute("content", resolved === "dark" ? "#0C201F" : "#E7F3F1");
     listeners.forEach(listener => listener());
   };
   const storageChanged = event => {

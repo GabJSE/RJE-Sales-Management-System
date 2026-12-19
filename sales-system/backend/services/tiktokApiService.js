@@ -27,7 +27,7 @@ export async function tiktokRequest(path, { method = "GET", query = {}, body, re
     Object.entries(params).forEach(([key, value]) => { if (value !== undefined) url.searchParams.set(key, String(value)); });
     let response;
     try {
-      response = await scheduleTikTokRequest(scheduleKey, () => send(url, { method, headers: { "Content-Type": "application/json", "x-tts-access-token": token }, ...(serialized ? { body: serialized } : {}), signal: AbortSignal.timeout(20000) }), deps.sleep || sleep);
+      response = await scheduleTikTokRequest(scheduleKey, () => send(url, { method, redirect: "error", headers: { "Content-Type": "application/json", "x-tts-access-token": token }, ...(serialized ? { body: serialized } : {}), signal: AbortSignal.timeout(20000) }), deps.sleep || sleep);
     } catch (error) { if (!retry) throw Object.assign(failure("Delivery is uncertain. Refresh message history before taking further action.", 502), { deliveryUncertain: true }); if (error.retryAfterMs) throw error; throw failure("TikTok could not be reached. Please retry."); }
     const payload = await response.json().catch(() => null);
     const code = Number(payload?.code);
@@ -44,7 +44,7 @@ export async function tiktokRequest(path, { method = "GET", query = {}, body, re
       return payload.data;
     }
     if ((response.status === 401 || [105002, 105006, 105007].includes(code)) && !refreshed) {
-      token = await (deps.refreshToken || refreshAccessToken)(); refreshed = true; continue;
+      token = await (deps.refreshToken || refreshAccessToken)(token); refreshed = true; continue;
     }
     if (response.status === 429 || code === 104029 || response.status >= 500) {
       if (attempt < 3) {

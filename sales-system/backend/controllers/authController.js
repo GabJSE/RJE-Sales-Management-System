@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { sessionResponse, clearSession } from "../middleware/session.js";
 import RevokedAuthToken from "../models/RevokedAuthToken.js";
 import { passwordIssue, validEmail } from "../services/settingsValidation.js";
 import bcrypt from "bcryptjs";
@@ -17,7 +18,7 @@ export const login = async (req, res, next) => {
     if (!user.isActive) return res.status(403).json({ message: "This account is inactive." });
     const current = await User.findOneAndUpdate({ _id: user._id, password: user.password, isActive: true }, { $set: { lastLoginAt: new Date() } }, { new: true });
     if (!current) return res.status(401).json({ message: "Invalid username or password." });
-    res.json({ token: signToken(current), user: publicUser(current) });
+    res.json({ ...sessionResponse(res, signToken(current)), user: publicUser(current) });
   } catch (error) { next(error); }
 };
 
@@ -33,12 +34,12 @@ export const changePassword = async (req, res, next) => {
     if (await user.comparePassword(newPassword)) throw passwordError("Choose a password different from the current password.");
     const updated = await User.findOneAndUpdate({ _id: user._id, password: user.password }, { $set: { password: await bcrypt.hash(newPassword, 12), passwordChangedAt: new Date() }, $inc: { tokenVersion: 1 } }, { new: true });
     if (!updated) throw Object.assign(new Error("Account credentials changed. Sign in again."), { statusCode: 409 });
-    res.json({ message: "Password changed. Other sessions have been signed out.", token: signToken(updated), user: publicUser(updated) });
+    res.json({ message: "Password changed. Other sessions have been signed out.", ...sessionResponse(res, signToken(updated)), user: publicUser(updated) });
   } catch (error) { next(error); }
 };
 
-export const logout = async (req, res, next) => { try { if (req.authToken && req.authPayload?.exp) await RevokedAuthToken.updateOne({ digest: crypto.createHash("sha256").update(req.authToken).digest("hex") }, { $set: { expiresAt: new Date(req.authPayload.exp * 1000) } }, { upsert: true }); res.json({ message: "Signed out." }); } catch (error) { next(error); } };
-export const logoutOthers = async (req, res, next) => { try { const user = await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } }, { new: true }); if (!user) return res.status(401).json({ message: "Your authentication session is invalid or expired." }); res.json({ token: signToken(user), user: publicUser(user), message: "Other sessions have been signed out." }); } catch (error) { next(error); } };
+export const logout = async (req, res, next) => { try { if (req.authToken && req.authPayload?.exp) await RevokedAuthToken.updateOne({ digest: crypto.createHash("sha256").update(req.authToken).digest("hex") }, { $set: { expiresAt: new Date(req.authPayload.exp * 1000) } }, { upsert: true }); clearSession(res); res.json({ message: "Signed out." }); } catch (error) { next(error); } };
+export const logoutOthers = async (req, res, next) => { try { const user = await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } }, { new: true }); if (!user) return res.status(401).json({ message: "Your authentication session is invalid or expired." }); res.json({ ...sessionResponse(res, signToken(user)), user: publicUser(user), message: "Other sessions have been signed out." }); } catch (error) { next(error); } };
 
 export const updateProfile = async (req, res, next) => {
   try {

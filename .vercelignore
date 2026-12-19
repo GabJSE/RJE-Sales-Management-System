@@ -1,0 +1,12 @@
+**/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+**/.vercel
+.agents
+Microsoft
+sales-system/frontend/dist
+sales-system/frontend/test-results
+sales-system/frontend/playwright-report
+sales-system/backend/tests
+sales-system/backend/scripts

@@ -520,6 +520,32 @@ test("multiple order transactions cannot reuse the same SKU capital allocation",
   assert.equal((await Settlement.findOne()).calculatedProfitMinor, undefined);
 });
 
+test("a shipping-only order transaction does not invalidate the sale capital allocation", async t => {
+  await Order.create(cachedOrder({ lines: [{ lineItemId: "l1", skuId: "s1", quantity: 1, capitalCostMinorSnapshot: "22000" }] }));
+  const transactions = [
+    { ...financeRow(), revenue_amount: "335", fee_tax_amount: "-77.04", shipping_cost_amount: "25", settlement_amount: "282.96" },
+    { ...financeRow(), id: "tx2", revenue_amount: "0", shipping_cost_amount: "-25", settlement_amount: "-25" },
+  ];
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.includes("/statements/")) return reply({ currency: "PHP", create_time: 1790000000, total_settlement_amount: "257.96", transactions });
+    if (url.pathname.includes("/orders/")) return reply({ sku_transactions: transactions.map(row => ({ sku_id: "s1", statement_id: "st1", quantity: 1, revenue_amount: row.revenue_amount })) });
+    throw new Error("Unexpected finance fixture path");
+  });
+  await importStatement({ shopId: "shop", shopCipher: "cipher" }, "st1", new Map());
+  const sale = await Transaction.findOne({ transactionId: "tx1" }).lean();
+  const fee = await Transaction.findOne({ transactionId: "tx2" }).lean();
+  assert.equal(sale.reconciliationStatus, "reconciled");
+  assert.equal(sale.capitalCostMinor, "22000");
+  assert.equal(sale.profitMinor, "6296");
+  assert.equal(fee.reconciliationStatus, "reconciled");
+  assert.equal(fee.capitalCostMinor, "0");
+  assert.equal(fee.profitMinor, "-2500");
+  const statement = await Settlement.findOne();
+  assert.equal(statement.reconciliationStatus, "reconciled");
+  assert.equal(statement.netSettlementMinor, "25796");
+  assert.equal(statement.calculatedProfitMinor, "3796");
+});
+
 test("corrected-away transactions stay stored but leave current details and totals", async t => {
   let corrected = false;
   t.mock.method(globalThis, "fetch", async () => reply({ create_time: 1790000000, total_count: corrected ? 1 : 2, total_settlement_amount: corrected ? "6" : "10", transactions: [{ id: "a", type: "ADJUSTMENT", settlement_amount: "6" }, ...(corrected ? [] : [{ id: "b", type: "ADJUSTMENT", settlement_amount: "4" }])] }));

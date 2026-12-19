@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import TikTokOAuthState from "../models/TikTokOAuthState.js";
 import TikTokShop from "../models/TikTokShop.js";
+import User from "../models/User.js";
 import { decryptToken, encryptToken, getTikTokConfig } from "../config/tiktok.js";
 
 const stateLifetimeMs = 10 * 60 * 1000;
@@ -29,6 +30,7 @@ const requestToken = async (endpoint, params) => {
 
   const response = await fetch(url, {
     method: "GET",
+    redirect: "error",
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(20000),
   });
@@ -60,6 +62,7 @@ export const consumeAuthorizationState = async (rawState) => {
   const stateHash = crypto.createHash("sha256").update(rawState).digest("hex");
   const state = await TikTokOAuthState.findOneAndDelete({ stateHash, expiresAt: { $gt: new Date() } });
   if (!state) throw apiError("OAuth state is invalid or expired.", 400);
+  if (!await User.exists({ _id: state.userId, role: "admin", isActive: true })) throw apiError("The account that initiated authorization is no longer authorized.", 403);
   return state;
 };
 
@@ -95,7 +98,7 @@ export const exchangeAuthorizationCode = async (code) => {
   });
 };
 
-export const saveTokenResponse = async (tokenData, { refreshing = false } = {}) => {
+export const saveTokenResponse = async (tokenData, { refreshing = false, owner } = {}) => {
   const now = new Date();
   const grantedScopes = tokenData.granted_scopes ?? tokenData.scope;
   // TikTok returns these fields as Unix timestamps in seconds, despite the
@@ -107,7 +110,7 @@ export const saveTokenResponse = async (tokenData, { refreshing = false } = {}) 
     throw apiError("TikTok returned invalid token expiration timestamps.");
   }
   return TikTokShop.findOneAndUpdate(
-    { key: "singleton" },
+    { key: "singleton", ...(refreshing ? { status: "connected", tokenRefreshOwner: owner } : {}) },
     {
       $set: {
         accessToken: encryptToken(tokenData.access_token),
@@ -119,32 +122,44 @@ export const saveTokenResponse = async (tokenData, { refreshing = false } = {}) 
           : refreshing ? {} : { scopes: [] }),
         status: "connected",
         ...(!refreshing ? { connectedAt: now } : {}),
+        ...(refreshing ? { lastRefreshedAt: now } : {}),
         disconnectedAt: null,
       },
+      $unset: { tokenRefreshOwner: 1, tokenRefreshLeaseUntil: 1 },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: !refreshing, new: true, setDefaultsOnInsert: true }
   );
 };
 
 let refreshing;
-const performRefresh = async () => {
+const performRefresh = async (previousToken) => {
   const config = getTikTokConfig();
-  const shop = await TikTokShop.findOne({ key: "singleton" }).select("+accessToken +refreshToken");
-  if (shop?.status !== "connected" || !shop?.refreshToken) throw apiError("TikTok Shop is not connected.", 401);
-  const tokenData = await requestToken(refreshEndpoint, {
-  app_key: config.appKey,
-  app_secret: config.appSecret,
-  refresh_token: decryptToken(shop.refreshToken),
-  grant_type: "refresh_token",
-});
-  const saved = await saveTokenResponse(tokenData, { refreshing: true });
-  saved.lastRefreshedAt = new Date();
-  await saved.save();
-  return tokenData.access_token;
+  const owner = crypto.randomUUID();
+  const deadline = Date.now() + 25000;
+  while (Date.now() < deadline) {
+    const shop = await TikTokShop.findOne({ key: "singleton" }).select("+accessToken +refreshToken +tokenRefreshLeaseUntil");
+    if (shop?.status !== "connected" || !shop?.refreshToken) throw apiError("TikTok Shop is not connected.", 401);
+    const currentToken = shop.accessToken && decryptToken(shop.accessToken);
+    if (previousToken && currentToken && currentToken !== previousToken) return currentToken;
+    const locked = await TikTokShop.findOneAndUpdate({ _id: shop._id, status: "connected", "refreshToken.value": shop.refreshToken.value, $or: [{ tokenRefreshLeaseUntil: null }, { tokenRefreshLeaseUntil: { $lte: new Date() } }] }, { $set: { tokenRefreshOwner: owner, tokenRefreshLeaseUntil: new Date(Date.now() + 60000) } }, { new: true }).select("+refreshToken");
+    if (!locked) { await new Promise(resolve => setTimeout(resolve, 500)); continue; }
+    try {
+      const tokenData = await requestToken(refreshEndpoint, {
+        app_key: config.appKey, app_secret: config.appSecret,
+        refresh_token: decryptToken(locked.refreshToken), grant_type: "refresh_token",
+      });
+      const saved = await saveTokenResponse(tokenData, { refreshing: true, owner });
+      if (!saved) throw apiError("TikTok authorization changed during token refresh. Retry.", 409);
+      return tokenData.access_token;
+    } finally {
+      await TikTokShop.updateOne({ _id: shop._id, tokenRefreshOwner: owner }, { $unset: { tokenRefreshOwner: 1, tokenRefreshLeaseUntil: 1 } });
+    }
+  }
+  throw apiError("TikTok token refresh is in progress. Retry shortly.", 503);
 };
 
-export const refreshAccessToken = () => {
-  if (!refreshing) refreshing = performRefresh().finally(() => { refreshing = null; });
+export const refreshAccessToken = previousToken => {
+  if (!refreshing) refreshing = performRefresh(previousToken).finally(() => { refreshing = null; });
   return refreshing;
 };
 export const getAccessToken = async () => {
@@ -153,5 +168,5 @@ export const getAccessToken = async () => {
   if (!shop.accessTokenExpiresAt || shop.accessTokenExpiresAt.getTime() - Date.now() > 5 * 60 * 1000) {
     return decryptToken(shop.accessToken);
   }
-  return refreshAccessToken();
+  return refreshAccessToken(decryptToken(shop.accessToken));
 };

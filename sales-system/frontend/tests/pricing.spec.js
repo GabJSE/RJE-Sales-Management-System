@@ -29,7 +29,7 @@ for(const width of [390,1440])for(const theme of ["light","dark"])test(`pricing 
   await page.setViewportSize({width,height:950});const {requests}=await setup(page,{theme});await page.goto("/tiktok/products");
   await page.getByRole("button",{name:"View pricing breakdown for HELMET-1"}).click();const dialog=page.getByRole("dialog");
   await expect(dialog.getByRole("heading",{name:"Estimated outcome — not confirmed profit"})).toBeVisible();
-  await expect(dialog).toHaveCSS("background-color",theme==="dark"?"rgb(23, 32, 51)":"rgb(255, 255, 255)");
+  await expect(dialog).toHaveCSS("background-color",theme==="dark"?"rgb(22, 45, 43)":"rgb(255, 255, 255)");
   await expect(dialog.getByText("₱153.72",{exact:true})).toBeVisible();
   await dialog.getByLabel("Target settlement profit margin (%)",{exact:true}).fill("40");await expect(dialog.locator(".pricing-projection").getByText("₱200.00",{exact:true})).toBeVisible();
   await dialog.getByLabel("Use manually assumed deductions and promotions").check();

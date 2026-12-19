@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isProduction, allowedOrigins } from "./runtime.js";
 
 const required = (name) => {
   const value = process.env[name]?.trim();
@@ -13,15 +14,23 @@ const getEncryptionKey = () => {
   return key;
 };
 
+const productionUrl = (value, name, host) => {
+  if (!isProduction()) return value;
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || (host && url.hostname !== host)) throw new Error(`${name} has an invalid production URL.`);
+  if (!host && !allowedOrigins().includes(url.origin)) throw new Error(`${name} must use a configured production origin.`);
+  return value;
+};
+
 export const getTikTokConfig = () => ({
   appKey: required("TIKTOK_APP_KEY"),
   serviceId: required("TIKTOK_SERVICE_ID"),
   appSecret: required("TIKTOK_APP_SECRET"),
-  redirectUri: required("TIKTOK_REDIRECT_URI"),
-  frontendRedirectUri: process.env.TIKTOK_FRONTEND_REDIRECT_URI || "http://localhost:5173/settings/tiktok",
-  authorizationUrl: process.env.TIKTOK_AUTHORIZATION_URL || "https://services.tiktokshop.com/open/authorize",
-  tokenBaseUrl: process.env.TIKTOK_TOKEN_BASE_URL || "https://auth.tiktok-shops.com",
-  apiBaseUrl: process.env.TIKTOK_API_BASE_URL || "https://open-api.tiktokglobalshop.com",
+  redirectUri: productionUrl(required("TIKTOK_REDIRECT_URI"), "TIKTOK_REDIRECT_URI"),
+  frontendRedirectUri: productionUrl(process.env.TIKTOK_FRONTEND_REDIRECT_URI || (isProduction() ? required("APP_ORIGIN") + "/settings/tiktok" : "http://localhost:5173/settings/tiktok"), "TIKTOK_FRONTEND_REDIRECT_URI"),
+  authorizationUrl: productionUrl(process.env.TIKTOK_AUTHORIZATION_URL || "https://services.tiktokshop.com/open/authorize", "TIKTOK_AUTHORIZATION_URL", "services.tiktokshop.com"),
+  tokenBaseUrl: productionUrl(process.env.TIKTOK_TOKEN_BASE_URL || "https://auth.tiktok-shops.com", "TIKTOK_TOKEN_BASE_URL", "auth.tiktok-shops.com"),
+  apiBaseUrl: productionUrl(process.env.TIKTOK_API_BASE_URL || "https://open-api.tiktokglobalshop.com", "TIKTOK_API_BASE_URL", "open-api.tiktokglobalshop.com"),
   tokenEncryptionKey: getEncryptionKey(),
 });
 
