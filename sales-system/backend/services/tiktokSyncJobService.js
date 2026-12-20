@@ -21,7 +21,11 @@ export async function enqueueSync(type, options = {}, mode = "manual") {
   const activeKey = `${shop.shopId}:${type}`;
   const clean = { ...(options.from ? { from: new Date(options.from) } : {}), ...(options.to ? { to: new Date(options.to) } : {}), forceFull: options.forceFull === true };
   if (Object.values(clean).some(value => value instanceof Date && !Number.isFinite(value.getTime())) || (clean.from && clean.to && clean.from > clean.to)) throw Object.assign(new Error("Invalid synchronization date range."), { statusCode: 400 });
-  try { return publicSyncJob(await Job.create({ shopId: shop.shopId, type, options: clean, mode, activeKey })); }
+  try {
+    const job = await Job.create({ shopId: shop.shopId, type, options: clean, mode, activeKey });
+    wakeWorker?.();
+    return publicSyncJob(job);
+  }
   catch (error) {
     if (error.code !== 11000) throw error;
     const existing = await Job.findOne({ activeKey }).lean();
@@ -77,25 +81,36 @@ export async function runNextSyncJob({ run = execute } = {}) {
   } finally { clearInterval(heartbeat); }
   return true;
 }
+const activePollMs = 2000;
+const idlePollMs = 10000;
 let timer; let busy = false;
+let wakeWorker;
 export async function startSyncWorker() {
   if (timer) return;
   // Build the uniqueness constraint before accepting work; no Redis service required.
   await Job.init();
-  let failures = 0; let nextPollAt = 0;
+  if (timer) return;
+  let failures = 0; let retryAt = 0; let idleUntil = 0;
+  let wakeRequested = false;
   const tick = async () => {
-    if (busy || mongoose.connection.readyState !== 1 || Date.now() < nextPollAt) return;
+    const now = Date.now();
+    if (busy || mongoose.connection.readyState !== 1 || now < retryAt || (!wakeRequested && now < idleUntil)) return;
     busy = true;
+    wakeRequested = false;
     try {
-      await runNextSyncJob();
-      failures = 0; nextPollAt = 0;
+      const processed = await runNextSyncJob();
+      failures = 0; retryAt = 0;
+      idleUntil = processed ? 0 : now + idlePollMs;
     } catch (error) {
       failures++;
       const delay = retryDelay(failures);
-      nextPollAt = Date.now() + delay;
+      retryAt = Date.now() + delay;
       // Log diagnostic codes, never raw driver messages that may contain connection credentials.
       console.error("TikTok sync worker failed:", { name: error.name, code: error.code, causeCode: error.cause?.code, retryInMs: delay });
     } finally { busy = false; }
   };
-  timer = setInterval(tick, 2000); timer.unref?.(); void tick();
+  // Local schedulers can wake the worker immediately after persisting a job.
+  // Jobs enqueued by another process are still discovered within the idle interval.
+  wakeWorker = () => { wakeRequested = true; void tick(); };
+  timer = setInterval(tick, activePollMs); timer.unref?.(); void tick();
 }

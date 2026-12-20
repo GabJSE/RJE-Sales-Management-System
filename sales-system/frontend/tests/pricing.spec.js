@@ -25,6 +25,28 @@ async function setup(page,{theme="light",insufficient=false,missing=false}={}) {
   });
   return {requests};
 }
+test("pricing breakdown loads on demand and retains focus while the module loads", async ({ page }) => {
+  const { requests } = await setup(page);
+  const chunk = /\/(?:src\/components\/PricingDrawer\.jsx|assets\/PricingDrawer-[^/]+\.js)(?:\?.*)?$/;
+  let requested = 0; let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(chunk, async route => { requested++; await gate; await route.continue(); });
+  await page.goto("/tiktok/products");
+  const action = page.getByRole("button", { name: "View pricing breakdown for HELMET-1" });
+  await expect(action).toBeVisible();
+  expect(requested).toBe(0);
+  await action.click();
+  await expect(action).toHaveAttribute("aria-busy", "true");
+  await expect(action).toBeFocused();
+  expect(requests.filter(row => row.path.endsWith("/pricing"))).toHaveLength(0);
+  release();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Suggested TikTok Price" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Close pricing breakdown" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(action).toBeFocused();
+  expect(requested).toBe(1);
+});
 for(const width of [390,1440])for(const theme of ["light","dark"])test(`pricing drawer is advisory, responsive and interactive: ${theme} ${width}`,async({page})=>{
   await page.setViewportSize({width,height:950});const {requests}=await setup(page,{theme});await page.goto("/tiktok/products");
   await page.getByRole("button",{name:"View pricing breakdown for HELMET-1"}).click();const dialog=page.getByRole("dialog");

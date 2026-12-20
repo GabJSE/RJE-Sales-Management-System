@@ -24,6 +24,7 @@ function getDateRange(startDate, endDate) {
 }
 const previousRange = range => range ? { start: new Date(range.start.getTime() - (range.endExclusive - range.start)), endExclusive: range.start } : null;
 const dateMatch = (field, range) => range ? { [field]: { $gte: range.start, $lt: range.endExclusive } } : {};
+const settlementFields = "settlementDate reconciliationStatus netSettlementMinor calculatedProfitMinor totalCapitalCostMinor totalFeesMinor totalRefundsMinor unreconciledAmountMinor -_id";
 export const dashboardMath = { getDateRange, previousRange, margin, change, settlementTotals };
 
 function settlementTotals(rows) {
@@ -42,8 +43,8 @@ export const getDashboard = async (req, res, next) => {
     const range = getDateRange(req.query.startDate, req.query.endDate); const prior = previousRange(range); const settings = await getSettingsDocument(); const low = settings.lowStockThreshold;
     const activeShop = await TikTokShop.findOne({ key: "singleton" }).select("shopId").lean(); const shopScope = { shopId: activeShop?.shopId || "__no_connected_shop__" }; const financeScope = { ...shopScope, currency: "PHP", isCurrent: { $ne: false } };
     const [settlements, priorSettlements, orderFacet, inventoryFacet, orderLogs, financeLogs, shop, reviewRows] = await Promise.all([
-      TikTokSettlement.find({ ...financeScope, ...dateMatch("settlementDate", range) }).lean(),
-      prior ? TikTokSettlement.find({ ...financeScope, ...dateMatch("settlementDate", prior) }).lean() : Promise.resolve([]),
+      TikTokSettlement.find({ ...financeScope, ...dateMatch("settlementDate", range) }).select(settlementFields).lean(),
+      prior ? TikTokSettlement.find({ ...financeScope, ...dateMatch("settlementDate", prior) }).select(settlementFields).lean() : Promise.resolve([]),
       TikTokOrder.aggregate([{ $match: { ...shopScope, ...dateMatch("createdAtTikTok", range) } }, { $facet: {
         statuses: [{ $group: { _id: "$status", count: { $sum: 1 } } }, { $sort: { count: -1 } }],
         recent: [{ $sort: { createdAtTikTok: -1 } }, { $limit: 10 }, { $project: { _id: 1, orderId: 1, createdAtTikTok: 1, totalAmount: 1, currency: 1, status: 1 } }],

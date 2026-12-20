@@ -36,6 +36,33 @@ async function fixtures(page, authenticated = true) {
     return route.fulfill({ json: data });
   });
 }
+
+test("lazy route keeps navigation available during loading and recovers after a chunk failure", async ({ page }) => {
+  await fixtures(page);
+  const chunk = /\/(?:src\/pages\/TikTokProducts\.jsx|assets\/TikTokProducts-[^/]+\.js)(?:\?.*)?$/;
+  let release;
+  let chunkRequests = 0; let productRequests = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(chunk, async route => { chunkRequests++; await gate; await route.abort(); });
+  page.on("request", request => { if (new URL(request.url()).pathname === "/api/tiktok/products") productRequests++; });
+  await page.goto("/dashboard");
+  await expect(page.getByText("Pending net settlement", { exact: true })).toBeVisible();
+  const products = page.getByRole("button", { name: "TikTok Products", exact: true });
+  expect(chunkRequests).toBe(0);
+  await products.hover();
+  await expect.poll(() => chunkRequests).toBe(1);
+  expect(productRequests).toBe(0);
+  await products.click();
+  await expect(page.getByRole("status").filter({ hasText: "Loading page" })).toBeVisible();
+  await expect(page.getByRole("searchbox", { name: "Search workspace pages" })).toBeVisible();
+  release();
+  await expect(page.getByRole("alert").filter({ hasText: "Unable to load this page" })).toBeVisible();
+  await page.unroute(chunk);
+  await page.getByRole("button", { name: "Reload page" }).click();
+  await expect(page.getByRole("heading", { name: "Product Inventory" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText("Pending net settlement", { exact: true })).toBeVisible();
+});
 for (const width of [1440, 1024, 768, 650, 375]) for (const theme of ["light", "dark"]) {
   test(`${theme} pages and drawers at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 950 }); await page.addInitScript(value => localStorage.setItem("rje-appearance", value), theme); await fixtures(page);

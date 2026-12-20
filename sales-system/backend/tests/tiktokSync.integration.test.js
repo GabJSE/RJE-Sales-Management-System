@@ -808,6 +808,46 @@ test("unsettled TikTok orders never become dashboard profit", async () => {
   assert.equal(result.kpis.revenue.value, 0); assert.equal(result.kpis.margin.value, null);
 });
 
+test("dashboard projections preserve complete current and prior financial results", async t => {
+  const base = { shopId: "shop", currency: "PHP", settlementDate: new Date("2026-10-10T04:00:00Z") };
+  await Settlement.insertMany([
+    { ...base, statementId: "confirmed", netSettlementMinor: "10000", calculatedProfitMinor: "2500", totalCapitalCostMinor: "7500", totalFeesMinor: "200", totalRefundsMinor: "100", reconciliationStatus: "reconciled" },
+    { ...base, statementId: "refund", netSettlementMinor: "-1000", calculatedProfitMinor: "-500", totalCapitalCostMinor: "-500", totalRefundsMinor: "1000", reconciliationStatus: "reconciled" },
+    { ...base, statementId: "pending", netSettlementMinor: "8000", calculatedProfitMinor: "9999", totalCapitalCostMinor: "3000", unreconciledAmountMinor: "5000", reconciliationStatus: "awaiting_reconciliation" },
+    { ...base, statementId: "zero", netSettlementMinor: "0", reconciliationStatus: "reconciled" },
+    { ...base, statementId: "retired", netSettlementMinor: "990000", calculatedProfitMinor: "990000", isCurrent: false, reconciliationStatus: "reconciled" },
+    { ...base, statementId: "foreign", shopId: "other", netSettlementMinor: "990000", reconciliationStatus: "reconciled" },
+    { ...base, statementId: "foreign-currency", currency: "USD", netSettlementMinor: "990000", reconciliationStatus: "reconciled" },
+    { ...base, statementId: "prior", settlementDate: new Date("2026-09-15T04:00:00Z"), netSettlementMinor: "5000", calculatedProfitMinor: "1000", totalCapitalCostMinor: "4000", reconciliationStatus: "reconciled" },
+  ]);
+  // A pre-supersession document without an isCurrent flag is still active.
+  await Settlement.collection.updateOne({ statementId: "zero" }, { $unset: { isCurrent: 1 } });
+  const find = Settlement.find.bind(Settlement); let omitProjection = false; const projections = [];
+  t.mock.method(Settlement, "find", (...args) => {
+    const query = find(...args); const select = query.select.bind(query);
+    query.select = fields => { projections.push(fields); return omitProjection ? query : select(fields); };
+    return query;
+  });
+  const withoutTimestamp = ({ generatedAt, ...data }) => data;
+  for (const range of [{ startDate: "2026-10-01", endDate: "2026-10-31" }, {}, { startDate: "2026-11-01", endDate: "2026-11-01" }]) {
+    omitProjection = true; const baseline = withoutTimestamp(await callFinance(getDashboard, range));
+    omitProjection = false; const optimized = withoutTimestamp(await callFinance(getDashboard, range));
+    assert.deepEqual(optimized, baseline);
+    if (range.startDate === "2026-10-01") {
+      assert.equal(optimized.finance.netSettlement, 170);
+      assert.equal(optimized.finance.confirmedProfit, 20);
+      assert.equal(optimized.finance.reconciledCapitalCost, 70);
+      assert.equal(optimized.finance.pendingKnownCapitalCost, 30);
+      assert.equal(optimized.finance.profitMargin, 22.22);
+      assert.equal(optimized.finance.unreconciledAmount, 50);
+      assert.equal(optimized.finance.statementCount, 4);
+    }
+  }
+  assert.ok(projections.length >= 6);
+  assert.ok(projections.every(fields => fields === "settlementDate reconciliationStatus netSettlementMinor calculatedProfitMinor totalCapitalCostMinor totalFeesMinor totalRefundsMinor unreconciledAmountMinor -_id"));
+  assert.equal(await Settlement.countDocuments(), 8);
+});
+
 test("TikTok listing costs work without a legacy product mapping", async () => {
   await Mapping.create({ shopId: "shop", tiktokProductId: "p1", tiktokSkuId: "s1", title: "Fixture", capitalCostMinor: "1255", currency: "PHP", rjeProductId: new mongoose.Types.ObjectId() });
   const result = await callFinance(listTikTokProducts);

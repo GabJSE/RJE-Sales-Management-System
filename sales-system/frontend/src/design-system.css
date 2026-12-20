@@ -1126,6 +1126,8 @@ button { touch-action: manipulation; }
 .notice button { flex-shrink: 0; }
 .empty-state { padding: var(--rje-space-8) var(--rje-space-4); line-height: 1.5; }
 .loading-screen { display: flex; align-items: center; justify-content: center; gap: var(--rje-space-3); color: var(--rje-muted); min-height: 100dvh; }
+.route-load-state { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--rje-space-3); min-height: 160px; padding: var(--rje-space-6); color: var(--rje-muted); text-align: center; }
+.route-load-state .primary-button { width: auto; margin: 0; }
 .rje-spinner { animation: rje-spin 800ms linear infinite; flex-shrink: 0; color: var(--rje-accent-text); }
 @keyframes rje-spin { to { transform: rotate(360deg); } }
 .table-wrapper { max-width: 100%; overscroll-behavior-inline: contain; }
