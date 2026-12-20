@@ -10,8 +10,10 @@
       "name": "orders: previous per-record write pattern",
       "apiRequests": 15,
       "databaseOperations": 1035,
-      "durationMs": 1051,
-      "peakHeapIncreaseBytes": 18773768,
+      "durationMs": 2066,
+      "peakHeapIncreaseBytes": 19062960,
+      "sampledPeakRssBytes": 114970624,
+      "cpuTimeMs": 985,
       "result": {
         "imported": 500
       }
@@ -20,15 +22,17 @@
       "name": "orders: optimized full import",
       "apiRequests": 15,
       "databaseOperations": 62,
-      "durationMs": 399,
-      "peakHeapIncreaseBytes": 15956512,
+      "durationMs": 460,
+      "peakHeapIncreaseBytes": 14214096,
+      "sampledPeakRssBytes": 116826112,
+      "cpuTimeMs": 359,
       "result": {
         "pagesProcessed": 5,
         "ordersFound": 500,
         "ordersCreated": 500,
         "ordersUpdated": 0,
         "unmatchedItems": 0,
-        "synchronizedAt": "2026-10-31T12:39:17.779Z",
+        "synchronizedAt": "2026-12-20T02:11:37.708Z",
         "inventoryChanged": false
       }
     },
@@ -36,24 +40,28 @@
       "name": "orders: optimized incremental (10 updated records)",
       "apiRequests": 2,
       "databaseOperations": 14,
-      "durationMs": 49,
-      "peakHeapIncreaseBytes": 3240080,
+      "durationMs": 67,
+      "peakHeapIncreaseBytes": 3014096,
+      "sampledPeakRssBytes": 115318784,
+      "cpuTimeMs": 78,
       "result": {
         "pagesProcessed": 1,
         "ordersFound": 10,
         "ordersCreated": 0,
         "ordersUpdated": 10,
         "unmatchedItems": 0,
-        "synchronizedAt": "2026-10-31T12:39:18.183Z",
+        "synchronizedAt": "2026-12-20T02:11:38.176Z",
         "inventoryChanged": false
       }
     },
     {
       "name": "finance: previous broad order discovery (three concurrent)",
       "apiRequests": 502,
-      "databaseOperations": 1007,
-      "durationMs": 2646,
-      "peakHeapIncreaseBytes": 16075576,
+      "databaseOperations": 1010,
+      "durationMs": 2660,
+      "peakHeapIncreaseBytes": 15867976,
+      "sampledPeakRssBytes": 117948416,
+      "cpuTimeMs": 985,
       "result": {
         "ordersChecked": 500
       }
@@ -61,34 +69,46 @@
     {
       "name": "finance: optimized statement discovery (cold cache)",
       "apiRequests": 13,
-      "databaseOperations": 29,
-      "durationMs": 128,
-      "peakHeapIncreaseBytes": 4269368,
+      "databaseOperations": 41,
+      "durationMs": 145,
+      "peakHeapIncreaseBytes": 5341976,
+      "sampledPeakRssBytes": 117366784,
+      "cpuTimeMs": 47,
       "result": {
         "earnings": 0,
         "reconciledEarnings": 0,
+        "supersededStatements": 0,
+        "unverifiedMissingStatements": 0,
         "orders": 10,
         "statements": 1,
+        "processedStatements": 1,
+        "skippedStatements": 0,
         "transactions": 10,
         "reconciled": 1,
-        "synchronizedAt": "2026-10-31T12:39:20.897Z",
+        "synchronizedAt": "2026-12-20T02:11:40.929Z",
         "inventoryChanged": false
       }
     },
     {
       "name": "finance: optimized immediate repeat (short cache)",
       "apiRequests": 3,
-      "databaseOperations": 18,
-      "durationMs": 56,
-      "peakHeapIncreaseBytes": 2994280,
+      "databaseOperations": 33,
+      "durationMs": 88,
+      "peakHeapIncreaseBytes": 4434848,
+      "sampledPeakRssBytes": 116977664,
+      "cpuTimeMs": 31,
       "result": {
         "earnings": 0,
         "reconciledEarnings": 0,
+        "supersededStatements": 0,
+        "unverifiedMissingStatements": 0,
         "orders": 10,
         "statements": 1,
+        "processedStatements": 1,
+        "skippedStatements": 0,
         "transactions": 10,
         "reconciled": 1,
-        "synchronizedAt": "2026-10-31T12:39:21.033Z",
+        "synchronizedAt": "2026-12-20T02:11:41.080Z",
         "inventoryChanged": false
       }
     },
@@ -97,7 +117,9 @@
       "apiRequests": 0,
       "databaseOperations": 2,
       "durationMs": 18,
-      "peakHeapIncreaseBytes": 9345176,
+      "peakHeapIncreaseBytes": 9565768,
+      "sampledPeakRssBytes": 117489664,
+      "cpuTimeMs": 16,
       "result": [
         {
           "averageSettlementPrice": 80,
@@ -111,10 +133,13 @@
       "name": "metrics: optimized Mongo aggregation",
       "apiRequests": 0,
       "databaseOperations": 1,
-      "durationMs": 40,
-      "peakHeapIncreaseBytes": 213384,
+      "durationMs": 45,
+      "peakHeapIncreaseBytes": 230352,
+      "sampledPeakRssBytes": 117202944,
+      "cpuTimeMs": 0,
       "result": [
         {
+          "averageSettlementProfit": 70,
           "averageSettlementPrice": 80,
           "settlementProfitMargin": 87.5,
           "settledUnits": 10,
@@ -125,6 +150,52 @@
           "settledProfit": 700
         }
       ]
+    },
+    {
+      "name": "finance: broad historical repeat",
+      "apiRequests": 552,
+      "databaseOperations": 1272,
+      "durationMs": 4788,
+      "peakHeapIncreaseBytes": 17669488,
+      "sampledPeakRssBytes": 121966592,
+      "cpuTimeMs": 1640,
+      "result": {
+        "earnings": 0,
+        "reconciledEarnings": 0,
+        "supersededStatements": 0,
+        "unverifiedMissingStatements": 0,
+        "orders": 500,
+        "statements": 50,
+        "processedStatements": 50,
+        "skippedStatements": 0,
+        "transactions": 500,
+        "reconciled": 50,
+        "synchronizedAt": "2026-12-20T02:11:46.008Z",
+        "inventoryChanged": false
+      }
+    },
+    {
+      "name": "finance: bounded scheduled historical repeat",
+      "apiRequests": 13,
+      "databaseOperations": 47,
+      "durationMs": 143,
+      "peakHeapIncreaseBytes": 6889400,
+      "sampledPeakRssBytes": 122941440,
+      "cpuTimeMs": 63,
+      "result": {
+        "earnings": 0,
+        "reconciledEarnings": 0,
+        "supersededStatements": 0,
+        "unverifiedMissingStatements": 0,
+        "orders": 10,
+        "statements": 50,
+        "processedStatements": 1,
+        "skippedStatements": 49,
+        "transactions": 10,
+        "reconciled": 1,
+        "synchronizedAt": "2026-12-20T02:11:50.812Z",
+        "inventoryChanged": false
+      }
     }
   ]
 }

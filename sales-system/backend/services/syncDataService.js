@@ -19,12 +19,12 @@ export function ownedFieldsChanged(previous, next, ignored = ["lastSyncedAt", "l
   return !previous || Object.entries(next).some(([key, value]) => !ignored.includes(key) && !isDeepStrictEqual(JSON.parse(JSON.stringify(previous[key] ?? null)), JSON.parse(JSON.stringify(value ?? null))));
 }
 // Unordered batches may partially succeed. Do not hide failures or advance a checkpoint.
-export async function syncBulkWrite(model, operations, size = 250) {
+export async function syncBulkWrite(model, operations, size = 250, options = {}) {
   let matched = 0;
   for (let offset = 0; offset < operations.length; offset += size) {
     const batch = operations.slice(offset, offset + size);
     countSync("databaseBatches"); countSync("databaseRecords", batch.length);
-    try { const result = await model.bulkWrite(batch, { ordered: false }); matched += result.matchedCount || 0; }
+    try { const result = await model.bulkWrite(batch, { ordered: false, ...options }); matched += result.matchedCount || 0; }
     catch (cause) {
       const failures = (cause.writeErrors || []).slice(0, 20).map(error => ({ record: batch[error.index]?.updateOne?.filter, code: error.code }));
       const error = new Error(`A synchronization database batch failed (${failures.length || "unknown"} records). Retry is safe.`);

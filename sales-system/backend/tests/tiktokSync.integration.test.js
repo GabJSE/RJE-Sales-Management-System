@@ -285,12 +285,12 @@ test("finance partial write failure preserves its checkpoint and succeeds idempo
   const checkpoint = new Date(Date.now() - 3600000); await Shop.updateOne({}, { financeCheckpoint: checkpoint, lastFullFinanceSyncAt: new Date() }); await Order.create(cachedOrder());
   financeApi(t, { transactions: [financeRow(), { ...financeRow(), id: "tx2", revenue_amount: "0", settlement_amount: "0" }] });
   const original = Transaction.bulkWrite.bind(Transaction); let fail = true;
-  t.mock.method(Transaction, "bulkWrite", async operations => {
-    if (fail) { fail = false; await original([operations[0]]); throw { writeErrors: [{ index: 1, code: 91 }] }; }
-    return original(operations);
+  t.mock.method(Transaction, "bulkWrite", async (operations, options) => {
+    if (fail) { fail = false; await original([operations[0]], options); throw { writeErrors: [{ index: 1, code: 91 }] }; }
+    return original(operations, options);
   });
   await assert.rejects(syncTikTokSettlements(), error => error.statusCode === 503 && error.failedRecords.length === 1);
-  assert.equal((await Shop.findOne()).financeCheckpoint.getTime(), checkpoint.getTime()); assert.equal(await Transaction.countDocuments(), 1);
+  assert.equal((await Shop.findOne()).financeCheckpoint.getTime(), checkpoint.getTime()); assert.equal(await Transaction.countDocuments(), 0);
   await syncTikTokSettlements(); assert.equal(await Transaction.countDocuments(), 2); assert.ok((await Shop.findOne()).financeCheckpoint > checkpoint);
 });
 
@@ -709,6 +709,78 @@ test("older earnings discovery cannot retire statements outside the incremental 
   assert.equal((await Settlement.findOne()).calculatedProfitMinor, "1000");
 });
 
+test("scheduled discovery skips fresh old statements, refreshes changed summaries, and resumes a completed statement on retry", async t => {
+  const now = new Date(), old = new Date(Math.floor((now.getTime() - 10 * 86400_000) / 1000) * 1000);
+  await Shop.updateOne({}, { financeCheckpoint: now, lastFullFinanceSyncAt: now });
+  await Earning.create({ shopId: "shop", transactionId: "older-earning", type: "SETTLE", amountMinor: "9999", originalAmount: "99.99", currency: "PHP", transactionDate: old, reconciliationStatus: "awaiting_transactions", status: "SUCCESS" });
+  await Settlement.create({ shopId: "shop", statementId: "old-detail", settlementDate: old, netSettlementMinor: "100", calculatedProfitMinor: "100", reconciliationStatus: "reconciled", lastSyncedAt: now, sourceTotals: { paymentStatus: "PAID" } });
+  let amount = "1", reads = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.endsWith("withdrawals")) return reply({ withdrawals: [] });
+    if (url.pathname === "/finance/202309/statements") return reply({ statements: [{ id: "old-detail", statement_time: old.getTime() / 1000, payment_status: "PAID", settlement_amount: amount }], total_count: 1 });
+    reads++;
+    return reply({ total_count: 1, total_settlement_amount: amount, currency: "PHP", transactions: [{ id: "tx", type: "ADJUSTMENT", settlement_amount: amount }] });
+  });
+  const first = await syncTikTokSettlements({ mode: "scheduled" });
+  assert.equal(first.skippedStatements, 1); assert.equal(reads, 0);
+  const resumeSince = new Date();
+  amount = "2";
+  await syncTikTokSettlements({ mode: "scheduled" });
+  assert.equal(reads, 1); assert.equal((await Settlement.findOne()).netSettlementMinor, "200");
+  await syncTikTokSettlements({ mode: "scheduled", resumeSince });
+  assert.equal(reads, 1);
+  await Settlement.updateOne({}, { $unset: { lastSyncedAt: 1 }, $set: { reconciliationStatus: "awaiting_reconciliation" } });
+  await syncTikTokSettlements({ mode: "scheduled" });
+  assert.equal(reads, 2); assert.equal(await Transaction.countDocuments(), 1);
+});
+
+test("incomplete correction never publishes its first transaction page", async t => {
+  const date = new Date();
+  await Settlement.create({ shopId: "shop", statementId: "st1", settlementDate: date, netSettlementMinor: "100", calculatedProfitMinor: "100", reconciliationStatus: "reconciled" });
+  await Transaction.create({ shopId: "shop", statementId: "st1", transactionId: "old", settlementMinor: "100", profitMinor: "100", reconciliationStatus: "reconciled" });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.searchParams.get("page_token")) return reply({ total_count: 3, total_settlement_amount: "2", transactions: [] });
+    return reply({ total_count: 2, total_settlement_amount: "2", transactions: [{ id: "new", type: "ADJUSTMENT", settlement_amount: "2" }], next_page_token: "next" });
+  });
+  await assert.rejects(importStatement({ shopId: "shop", shopCipher: "cipher" }, "st1", new Map()), /inconsistent statement transaction pagination/);
+  assert.equal(await Transaction.countDocuments(), 1);
+  assert.equal((await Transaction.findOne()).transactionId, "old");
+  const statement = await Settlement.findOne();
+  assert.equal(statement.netSettlementMinor, "100"); assert.equal(statement.reconciliationStatus, "awaiting_reconciliation"); assert.equal(statement.calculatedProfitMinor, undefined);
+});
+
+test("conflicting duplicate transactions and mismatched source totals publish no new financial records", async t => {
+  const shop = { shopId: "shop", shopCipher: "cipher" };
+  let rows = [{ id: "same", type: "ADJUSTMENT", settlement_amount: "1" }, { id: "same", type: "ADJUSTMENT", settlement_amount: "2" }];
+  t.mock.method(globalThis, "fetch", async () => reply({ create_time: 1790000000, total_settlement_amount: "3", transactions: rows }));
+  await assert.rejects(importStatement(shop, "conflict", new Map()), /conflicting copies/);
+  assert.equal(await Transaction.countDocuments(), 0);
+  rows = [{ id: "single", type: "ADJUSTMENT", settlement_amount: "2" }];
+  await assert.rejects(importStatement(shop, "mismatch", new Map()), /authoritative settlement total/);
+  assert.equal(await Transaction.countDocuments(), 0); assert.equal(await Settlement.countDocuments(), 0);
+});
+
+test("queued incremental retry resumes past a committed recent statement without advancing the checkpoint prematurely", async t => {
+  const now = new Date(), checkpoint = new Date(now.getTime() - 60_000), jobStarted = new Date();
+  await Shop.updateOne({}, { financeCheckpoint: checkpoint, lastFullFinanceSyncAt: now });
+  let fail = true, firstReads = 0, secondReads = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.pathname.endsWith("withdrawals")) return reply({ withdrawals: [] });
+    if (url.pathname === "/finance/202309/statements") return reply({ statements: ["first", "second"].map(id => ({ id, statement_time: Math.floor(checkpoint.getTime() / 1000), settlement_amount: "1", payment_status: "PAID" })) });
+    const first = url.pathname.includes("/first/");
+    if (first) firstReads++; else { secondReads++; if (fail) throw new Error("network down"); }
+    return reply({ total_count: 1, total_settlement_amount: "1", transactions: [{ id: first ? "first-tx" : "second-tx", type: "ADJUSTMENT", settlement_amount: "1" }] });
+  });
+  await assert.rejects(syncTikTokSettlements({ mode: "scheduled" }), /could not be reached/);
+  assert.equal(await Transaction.countDocuments(), 1);
+  assert.equal((await Shop.findOne()).financeCheckpoint.getTime(), checkpoint.getTime());
+  fail = false;
+  await syncTikTokSettlements({ mode: "scheduled", resumeSince: jobStarted });
+  assert.equal(firstReads, 1); assert.ok(secondReads >= 2);
+  assert.equal(await Transaction.countDocuments(), 2);
+  assert.ok((await Shop.findOne()).financeCheckpoint > checkpoint);
+});
+
 test("TikTok dashboard ignores historical manual sales and matches finance overview", async t => {
   const historical = await LegacySale.collection.insertOne({ date: new Date("2026-10-10"), totalSales: 999999, profit: 999999, netSales: 999999 });
   t.mock.method(LegacySale, "aggregate", () => { throw new Error("Legacy sales must never be read by the dashboard"); });
@@ -793,7 +865,7 @@ test("a lease-waiting job scheduled far ahead rechecks an early-released lease",
 
 test("job heartbeat ownership loss cannot publish a completed synchronization", async t => {
   await enqueueSync("settlements"); let heartbeat;
-  t.mock.method(globalThis, "setInterval", callback => { heartbeat = callback; return { unref() {} }; });
+  t.mock.method(globalThis, "setInterval", (callback, delay) => { if (delay === 30000) heartbeat = callback; return { unref() {} }; });
   t.mock.method(globalThis, "clearInterval", () => {});
   const updateOne = Job.updateOne.bind(Job);
   t.mock.method(Job, "updateOne", (filter, update) => update.$set?.leaseUntil && !update.$set?.stage ? Promise.resolve({ matchedCount: 0 }) : updateOne(filter, update));

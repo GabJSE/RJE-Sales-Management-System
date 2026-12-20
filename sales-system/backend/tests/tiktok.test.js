@@ -29,7 +29,7 @@ test("expired access token refreshes once and retries", async () => {
 });
 test("rate limits retry a bounded number of times without exposing upstream secrets", async () => {
   let calls = 0;
-  await assert.rejects(tiktokRequest("/test", {}, { ...deps, fetch: async () => { calls++; return reply({ message: "secret private-token" }, 429); } }), /busy or rate limited/);
+  await assert.rejects(tiktokRequest("/test", {}, { ...deps, fetch: async () => { calls++; return reply({ message: "secret private-token" }, 429); } }), error => /busy or rate limited/.test(error.message) && error.retryAfterMs >= 60000 && error.apiDiagnostics.httpStatus === 429 && !error.message.includes("private-token"));
   assert.equal(calls, 4);
 });
 test("errors are sanitized and network failures are safe", async () => {

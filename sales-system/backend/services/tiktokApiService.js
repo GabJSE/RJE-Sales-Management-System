@@ -28,7 +28,12 @@ export async function tiktokRequest(path, { method = "GET", query = {}, body, re
     let response;
     try {
       response = await scheduleTikTokRequest(scheduleKey, () => send(url, { method, redirect: "error", headers: { "Content-Type": "application/json", "x-tts-access-token": token }, ...(serialized ? { body: serialized } : {}), signal: AbortSignal.timeout(20000) }), deps.sleep || sleep);
-    } catch (error) { if (!retry) throw Object.assign(failure("Delivery is uncertain. Refresh message history before taking further action.", 502), { deliveryUncertain: true }); if (error.retryAfterMs) throw error; throw failure("TikTok could not be reached. Please retry."); }
+    } catch (error) {
+      if (!retry) throw Object.assign(failure("Delivery is uncertain. Refresh message history before taking further action.", 502), { deliveryUncertain: true });
+      if (error.retryAfterMs) throw error;
+      if (attempt < 3) { await (deps.sleep || sleep)(500 * 2 ** attempt); continue; }
+      throw Object.assign(failure("TikTok could not be reached. Please retry.", 503), { retryAfterMs: 15000 });
+    }
     const payload = await response.json().catch(() => null);
     const code = Number(payload?.code);
     // Message POSTs must never be replayed, including after auth failures or 5xx.
@@ -47,15 +52,20 @@ export async function tiktokRequest(path, { method = "GET", query = {}, body, re
       token = await (deps.refreshToken || refreshAccessToken)(token); refreshed = true; continue;
     }
     if (response.status === 429 || code === 104029 || response.status >= 500) {
+      const rateLimited = response.status === 429 || code === 104029;
+      const retryAfter = response.headers.get("retry-after");
+      const delay = retryAfter ? (Number.isFinite(Number(retryAfter)) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now()) : 500 * 2 ** attempt;
+      const wait = Math.max(500, delay || 500);
       if (attempt < 3) {
-        const retryAfter = response.headers.get("retry-after");
-        const delay = retryAfter ? (Number.isFinite(Number(retryAfter)) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now()) : 500 * 2 ** attempt;
-        const wait = Math.max(500, delay || 500);
         delayTikTokRequests(scheduleKey, wait);
         if (wait > 10000) throw Object.assign(failure("TikTok requested a longer rate-limit pause. Synchronization will retry later.", 503), { retryAfterMs: wait });
         await (deps.sleep || sleep)(wait); continue;
       }
-      throw failure("TikTok is busy or rate limited. Please retry later.", 503);
+      if (retryAfter) delayTikTokRequests(scheduleKey, wait);
+      throw Object.assign(failure("TikTok is busy or rate limited. Please retry later.", 503), {
+        retryAfterMs: Math.max(rateLimited ? 60000 : 15000, wait),
+        apiDiagnostics: requestFailure(response, payload, path, method).apiDiagnostics,
+      });
     }
     // Never forward upstream messages, URLs, headers or response bodies containing credentials.
     if (code === 106001) {

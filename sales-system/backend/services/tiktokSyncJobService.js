@@ -43,7 +43,7 @@ async function execute(job) {
   const options = { ...job.options, mode: job.mode };
   if (job.type === "orders") return (await import("./tiktokOrderService.js")).syncTikTokOrders(options);
   if (job.type === "products") return (await import("./tiktokProductService.js")).syncProducts(options);
-  return (await import("./tiktokSettlementService.js")).syncTikTokSettlements(options);
+  return (await import("./tiktokSettlementService.js")).syncTikTokSettlements({ ...options, resumeSince: job.attempts > 1 ? job.createdAt : undefined });
 }
 
 export async function runNextSyncJob({ run = execute } = {}) {
